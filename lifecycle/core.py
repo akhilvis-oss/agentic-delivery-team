@@ -118,6 +118,8 @@ def now():
 
 
 def stamp(value):
+    if not isinstance(value, str):
+        raise ValueError("Timestamp requires a string")
     value = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     if value.tzinfo is None:
         raise ValueError("Timestamp requires timezone")
