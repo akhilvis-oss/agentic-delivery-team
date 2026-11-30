@@ -11,7 +11,7 @@ Use Python 3.11+ on macOS (launchd) or another POSIX platform (manual scheduling
 1. Keep a trusted copy of `runner/task_runner.py` outside the worker's writable worktree, or in an operator-controlled installation. Do not run coordinator code from a branch an agent may modify.
 2. Create a dedicated feature worktree and a private state directory **outside** it. Only one runner state directory may coordinate that worktree. Pause the runner and wait for its current job to finish before using an editor or agent there.
 3. Copy `runner/config.example.json` and `runner/profile.example.json` to private, uncommitted locations. Replace all angle-bracket placeholders. All configured filesystem paths are absolute; no shell expansion occurs. Set actual worker/reviewer model identifiers locally, and set `commit_identity.name` and `commit_identity.email` to the author/committer identity that the runner should use. Existing configs must add this identity before work jobs can dispatch; review-only jobs do not commit. All phases use fresh sessions, including correction rounds and later assignments. Omit `worker_start` or set it to `new`. Resume/fork and `worker_thread_id` are rejected; follow-up [#20](https://github.com/akhilvis-oss/agentic-delivery-team/issues/20) tracks a documented coordination design.
-4. Set `agent_home` to a dedicated private agent home outside the worktree, separate from `state_dir`. Authenticate that CLI home yourself using your normal account workflow. Do not copy credentials into this kit. The runner does not read auth files, switch accounts, or assume an account/seat. Its agent subprocesses inherit only a small environment allowlist, apply only the explicitly configured `agent.environment`; the shipped Codex example selects this dedicated `CODEX_HOME` and ignores user CLI config; inherited provider keys, GitHub tokens, Git overrides, editor settings and `PYTHONPATH` are stripped. Configure accounts independently from the primary's environment.
+4. Set `agent_home` to a dedicated private agent home outside the worktree, separate from `state_dir`. Authenticate that CLI home yourself using your normal account workflow. Do not copy credentials into this kit. The runner does not read agent auth files or assume an account/seat. Required tests switch OS user as described below. Its agent subprocesses inherit only a small environment allowlist, apply only the explicitly configured `agent.environment`; the shipped Codex example selects this dedicated `CODEX_HOME` and ignores user CLI config; inherited provider keys, GitHub tokens, Git overrides, editor settings and `PYTHONPATH` are stripped. Configure accounts independently from the primary's environment.
 5. Keep state, prompts, logs and results private and uncommitted. State directories have mode 0700; JSON, prompt, log and lock files have mode 0600. Atomic JSON replacement avoids partial records. Protect the config and profile with equivalent local permissions. The state contains task text and agent output; never publish it.
 6. Start manually with the commands below. Only after checking the private configuration, optionally fill every `__PLACEHOLDER__` in `runner/launchd.plist.example`. Choose a unique service label, trusted script/Python paths, private config and private stdout/stderr log paths. `Umask` 63 is octal 077. Validate your filled template using `plutil -lint`, then install it in your own LaunchAgents directory and use `launchctl bootstrap gui/$(id -u) <your-plist>` if you choose. The kit does not install/start/stop a service. Do not reuse another project's service label or state directory.
 
@@ -335,26 +335,44 @@ escaping the copy are unsupported and block. Locally installed dependencies must
 available through the configured executable: untracked virtual environments and ignored
 artifacts are not copied or installed automatically.
 
-The runner sets temporary-directory variables to private scratch and removes agent
-credentials and user Git configuration from the environment. Default scratch is
-`verification` under private job state. Optional `verification.scratch_dir` must be an
-existing private directory owned by the current user, outside registered worktrees and
-agent home. A missing explicit directory is never created or replaced with a fallback.
-Unavailable space, invalid scratch, launch failure, cancellation, timeout (1–3,600
-seconds per command) and cleanup failure yield `blocked`. The runner stops its owned
-process group and cleans scratch after each attempt. Interrupted attempts remain
-recorded and require owner reconciliation; they are never silently replayed.
+With `build_user` set, required tests run through `/usr/bin/sudo -n -u
+<build_user> -- /usr/bin/env -i`, started at `/`. A shell applies umask 077,
+changes to the independent checkout, then execs the configured argv. The reviewed
+HEAD is handed over on stdin as a Git bundle; source-tree submodule and symlink
+checks precede handover. The build user checks the resulting HEAD and absence of
+alternates before any test command. Tests receive a filtered environment and
+`HOME` pointing to their run folder.
 
-Required tests execute **builder-written code**, including tests, `conftest.py` and
-imported modules, **outside the agent sandbox**, with the runner OS user's full
-access and network. This is the same trust as running an AI-written pull request's
-tests on your own machine. Approving `pytest` does not constrain the code it loads.
-Environment filtering and disposable copies do not prevent access to files or
-Keychain items readable by that user (including through `/usr/bin/security`), or
-network use. The supported pool setup uses a dedicated OS user with no Keychain
-items or GitHub credentials; the lifecycle service's App keys stay under a different
-user inaccessible to the pool user. See [pool setup](agent-pool.md#private-setup).
-An optional test sandbox is [follow-up #73](https://github.com/akhilvis-oss/agentic-delivery-team/issues/73), not part of this change.
+`verification.scratch_dir` is required with `build_user`: an existing directory
+owned by that user, mode 0700, outside the key user's home, all registered
+worktrees and agent homes. Every parent must be searchable; `/private/tmp` is
+unsupported. There is no fallback. Lifecycle-mode runners require this setup;
+a standalone runner without `lifecycle_config` can omit `build_user` and retain
+same-user tests and default scratch under runner state.
+
+User lookup and a noninteractive true probe run at startup and before each
+verification. Missing, current-user, root and unavailable identities refuse
+startup. Invalid scratch, launch failure, cancellation, timeout (1–3,600 seconds)
+and failed cleanup block verification. Only that run's group is killed as the
+build user; sudo itself is never signalled by the runner. A -9 return is blocked.
+Interrupted runs need owner reconciliation and cleanup as the build user.
+
+See [owner setup](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+for Linux `useradd --system` and macOS hidden `dscl` service accounts with shell
+`/usr/bin/false` and home `/var/empty`, the sudoers rule
+`<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env`, and `chmod 700 ~` for
+the key user. That rule excludes other users, root, direct shells and sudoedit;
+`env` can run any program as the build user, so this is not a sandbox. Put the
+readable/executable, build-user-unwritable toolchain outside the key user's home.
+
+Agent CLI probes and phases get private `HOME=<state_dir>/agent-cli-home`, mode
+0700. Trusted Git keeps its original environment. Store sign-in as files in
+`agent_home` when real-HOME/Keychain sign-in would otherwise be required. Before
+merge, the owner checks `codex login status` and a Claude version probe with
+HOME changed. Agent CLIs remain the key user and can read keys; pool slots share
+one build user, `setsid` descendants can survive a group kill, and crash cleanup
+must run as the build user. Network isolation is outside this change.
+
 The runner snapshots actual source bytes/types/modes and relevant Git index, HEAD
 and configuration before and after tests, without trusting index flags or Git diff.
 Unrelated branch refs can advance concurrently. A change blocks without resetting or hiding it. This protects normal fixture/cache

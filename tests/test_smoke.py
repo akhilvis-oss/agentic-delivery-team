@@ -43,7 +43,10 @@ def config(tmp_path):
                          reviewer_model="fixture", commit_identity={"name": "Fixture", "email": "fixture@example.test"})
     cfg["runner"]["agent"].update(command=["/usr/bin/true"], version_command=["/usr/bin/true"],
                                      version_pattern="fixture", worker_flags=[], reviewer_flags=[])
-    cfg["runner"]["verification"] = {"commands": [["/usr/bin/true"]]}
+    scratch = tmp_path / "build-scratch"
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg["runner"]["build_user"] = "fixture-build"
+    cfg["runner"]["verification"] = {"commands": [["/usr/bin/true"]], "scratch_dir": str(scratch)}
     path = tmp_path / "smoke.json"
     core.save(path, cfg)
     return smoke.load_config(path)
@@ -1102,3 +1105,26 @@ def test_candidate_pr_evidence_passes_standard_gate(tmp_path):
     pr["body"] = integration.body_for(runner, runner_cfg, job, policy, without, receipt_url)
     assert gate.validate(pr, ["smoke_add.py", "test_smoke_add.py"], rules) == [
         "Missing section/content: Security review"]
+
+
+@pytest.mark.parametrize('field', ['build_user', 'scratch_dir'])
+def test_smoke_requires_build_identity_and_scratch(tmp_path, field):
+    cfg = config(tmp_path)
+    if field == 'build_user':
+        cfg['runner'].pop(field)
+    else:
+        cfg['runner']['verification'].pop(field)
+    path = tmp_path / 'missing-build.json'
+    core.save(path, cfg)
+    with pytest.raises((ValueError, RuntimeError)):
+        smoke.load_config(path)
+
+
+def test_smoke_start_probes_build_user_before_preparation(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    def denied(*a, **kw):
+        raise smoke.task_runner.Blocked('Build user noninteractive probe failed')
+    monkeypatch.setattr(smoke.task_runner, 'build_preflight', denied)
+    monkeypatch.setattr(smoke, 'export_candidate', lambda *a: pytest.fail('must refuse before export'))
+    with pytest.raises(smoke.task_runner.Blocked, match='probe failed'):
+        smoke.run(cfg, 'main')

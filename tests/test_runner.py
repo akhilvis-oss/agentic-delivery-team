@@ -927,3 +927,23 @@ def test_every_output_schema_object_obeys_strict_mode(role, lifecycle, pool):
 def test_reviewer_note_explains_empty_criterion():
     assert ("Set criterion to the AC ID the finding relates to, or an empty string if none."
             in runner.LIFECYCLE_NOTES["reviewer"])
+
+
+def test_agent_cli_probe_and_phase_use_private_home(setup, monkeypatch):
+    cfg, state, path, job = setup
+    expected = str(state / 'agent-cli-home')
+    source = '''import json,os,pathlib,sys
+assert os.environ['HOME'] == EXPECTED
+assert pathlib.Path(os.environ['HOME']).stat().st_mode & 0o777 == 0o700
+if '--version' in sys.argv:
+    print('fixture-private-home')
+    raise SystemExit(0)
+sys.stdin.read()
+'''.replace('EXPECTED', repr(expected))
+    use_fake(cfg, state, source + OUTPUT + EVENTS)
+    cfg['agent']['version_pattern'] = 'fixture-private-home'
+    monkeypatch.setenv('HOME', str(state / 'original-home'))
+    assert REAL_CHECK_CLI(cfg) == 'fixture-private-home'
+    job['round'] = 1
+    assert runner.execute(cfg, state, path, job, 'worker')['status'] == 'ready_for_review'
+    assert runner.environment(cfg)['HOME'] == str(state / 'original-home')

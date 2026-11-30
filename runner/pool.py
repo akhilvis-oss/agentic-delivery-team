@@ -62,6 +62,7 @@ def load_config(path):
                     'timeout_seconds': cfg.get('verification_timeout_seconds', 1800)}
     if 'verification_scratch_dir' in cfg:
         verification['scratch_dir'] = cfg['verification_scratch_dir']
+    runner.build_user_options({'build_user': cfg.get('build_user'), 'verification': verification}, required=True)
     runner.verification_options({'verification': verification})
     seen = set()
     for story in cfg.get('stories', []):
@@ -163,7 +164,8 @@ class Pool:
 
     def runner_config(self, story):
         active_config = self.data['stories'].get(story['id'], {}).get('active_config', story['runner_config'])
-        cfg = runner.load_config(active_config)
+        cfg = runner.load_config(active_config, build_user=self.cfg['build_user'],
+                                 verification_scratch_dir=self.cfg['verification_scratch_dir'])
         self.configure_verification(cfg)
         path = Path(cfg['worktree']).resolve()
         if path.parent != Path(self.cfg['worktree_root']).resolve():
@@ -177,6 +179,7 @@ class Pool:
         return cfg
 
     def configure_verification(self, cfg):
+        cfg['build_user'] = self.cfg['build_user']
         cfg['verification'] = {'commands': self.cfg['test_commands'],
                                'timeout_seconds': self.cfg.get('verification_timeout_seconds', cfg.get('phase_timeout_seconds', 1800))}
         cfg['_verification_agent_homes'] = [slot['agent_home'] for slot in self.cfg['slots']]
@@ -319,8 +322,11 @@ class Pool:
         config_path = folder / 'config.json'
         raw = runner.read(story['runner_config'])
         raw.update(state_dir=str(folder / 'runner-state'))
+        self.configure_verification(raw)
         runner.save(config_path, raw)
-        fresh = runner.load_config(config_path)
+        fresh = runner.load_config(config_path, build_user=self.cfg['build_user'],
+                                   verification_scratch_dir=self.cfg['verification_scratch_dir'])
+        self.configure_verification(fresh)
         assignment = job['assignment']
         path = runner.enqueue(fresh, story['id'], assignment['task_text'],
                               github_number=job.get('github_number'), lifecycle=assignment.get('lifecycle'),
@@ -489,7 +495,10 @@ def main(argv=None):
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('action', choices=['run-once', 'status'])
     args = parser.parse_args(argv)
-    pool = Pool(load_config(args.config))
+    config = load_config(args.config)
+    runner.build_preflight({'build_user': config['build_user'],
+                            'verification': {'scratch_dir': config['verification_scratch_dir']}}, required=True)
+    pool = Pool(config)
     if args.action == 'run-once':
         pool.run_once()
     else:

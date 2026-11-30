@@ -30,11 +30,13 @@ def setup(tmp_path, monkeypatch):
                   agent=fixtures.agent_config('/must-not-launch'), worker_model='fixture', reviewer_model='fixture',
                   budget=100, phase_reserve=5, small_threshold=20, small_max_ac=2, cooldown_seconds=60)
              for i in range(2)]
+    scratch = tmp_path / 'build-scratch'
+    scratch.mkdir(mode=0o700)
     stories = []
     for name in ('alpha', 'beta'):
         worktree = worktrees / name
         git(repo, 'worktree', 'add', '-qb', name, str(worktree), 'main')
-        config = dict(worktree=str(worktree), branch=name, state_dir=str(tmp_path / (name + '-state')),
+        config = dict(build_user='fixture-build', verification={'scratch_dir': str(scratch)}, worktree=str(worktree), branch=name, state_dir=str(tmp_path / (name + '-state')),
                       agent_home=slots[0]['agent_home'], agent=slots[0]['agent'], worker_model='fixture', reviewer_model='fixture',
                       profile=str(profile), phase_timeout_seconds=60, max_rounds=2,
                       commit_identity={'name': 'Fixture Runner', 'email': 'runner@example.invalid'})
@@ -43,7 +45,7 @@ def setup(tmp_path, monkeypatch):
         runner.enqueue(runner.load_config(config_path), name, f'Add {name}.txt with one focused test.')
         stories.append(dict(id=name, approved=True, priority=1, ac_count=2, roadmap_section=name,
                             expected_files=[name + '.txt'], depends_on=[], runner_config=str(config_path)))
-    cfg = dict(repository_root=str(repo), worktree_root=str(worktrees), state_dir=str(tmp_path / 'pool-state'),
+    cfg = dict(build_user='fixture-build', verification_scratch_dir=str(scratch), repository_root=str(repo), worktree_root=str(worktrees), state_dir=str(tmp_path / 'pool-state'),
                mode='pool', lead='slot-0', max_concurrency=2, paused=False, slots=slots, stories=stories,
                test_commands=[[sys.executable, '-c', 'pass']])
     path = tmp_path / 'pool.json'
@@ -698,3 +700,52 @@ def test_pool_missing_check_blocks_without_dispatch(setup, monkeypatch, tmp_path
     engine = pool.Pool(pool.load_config(path))
     engine.run_once()
     assert all(s['status'] == 'blocked' for s in engine.data['stories'].values())
+
+
+def test_pool_identity_and_scratch_override_story_before_validation(setup):
+    cfg, path = setup
+    for story in cfg['stories']:
+        raw = runner.read(story['runner_config'])
+        raw.update(build_user='root', lifecycle_config=None,
+                   verification={'commands': [[sys.executable, '-c', 'pass']]})
+        runner.save(story['runner_config'], raw)
+    engine = pool.Pool(pool.load_config(path))
+    for story in cfg['stories']:
+        current = engine.runner_config(story)
+        assert current['build_user'] == cfg['build_user']
+        assert current['verification']['scratch_dir'] == cfg['verification_scratch_dir']
+        engine.configure_verification(current)
+        assert current['build_user'] == cfg['build_user']
+        assert current['verification']['scratch_dir'] == cfg['verification_scratch_dir']
+
+
+@pytest.mark.parametrize('completed', [False, True])
+def test_pool_boundary_survives_queued_and_completed_refresh(setup, monkeypatch, completed):
+    cfg, path = setup
+    cfg['stories'] = cfg['stories'][:1]
+    runner.save(path, cfg)
+    monkeypatch.setattr(runner, 'execute_phase', delivery)
+    if completed:
+        pool.Pool(pool.load_config(path)).run_once()
+    repo = Path(cfg['repository_root'])
+    (repo / 'main-update.txt').write_text('new base\n')
+    git(repo, 'add', 'main-update.txt')
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'advance')
+    seen = []
+    verify = runner.verify_required_tests
+
+    def boundary(config, *args):
+        assert config['build_user'] == cfg['build_user']
+        assert config['verification']['scratch_dir'] == cfg['verification_scratch_dir']
+        seen.append(config['state_dir'])
+        return verify(config, *args)
+
+    monkeypatch.setattr(runner, 'verify_required_tests', boundary)
+    engine = pool.Pool(pool.load_config(path))
+    engine.run_once()
+    assert seen
+    assert engine.data['stories']['alpha']['status'] == 'ready_for_integration'
+    if not completed:
+        saved = runner.read(engine.data['stories']['alpha']['active_config'])
+        assert saved['build_user'] == cfg['build_user']
+        assert saved['verification']['scratch_dir'] == cfg['verification_scratch_dir']

@@ -153,9 +153,9 @@ MIT notice with the copied code and never overwrite the project's own licence. `
   executable, version check, model names, test commands and private paths. Install the
   agent CLI in a fixed location that does not update itself, such as a pinned package
   in a dedicated prefix. When you upgrade the CLI, update `version_pattern` and run
-  the documented compatibility check. Configure a dedicated agent sign-in. Use the supported dedicated OS user without GitHub or
-  Keychain credentials for pool/test execution; keep lifecycle App keys with the
-  lifecycle service's different OS user. Follow `docs/task-runner.md` and
+  the documented compatibility check. Configure a dedicated agent sign-in. Set up the separate build user and scratch
+  directory below for required tests; the lifecycle service keeps its App keys
+  under the key user. Follow `docs/task-runner.md` and
   `docs/agent-pool.md` at this same tag; stop for an unsupported setup.
 - **Lifecycle:** the owner creates and installs separate Product and Runner GitHub Apps
   on the single target repository. Product needs Issues write and Contents, Pull
@@ -221,3 +221,74 @@ The gate workflow is the committed `.github/task-lifecycle.json`
 A missing configured workflow fails without fallback. The summary is `N passed, M failed`. Placeholder failures name the item and line,
 never values. Fill that destination's shipped template tokens, template repository
 URL and unchanged historical sample domain rule; unrelated notation is allowed.
+
+## Separate build user (runner, pool, lifecycle and smoke only)
+
+Gate-only installs need none of these local services, users or credentials; see
+[gate-only installation guidance](https://github.com/akhilvis-oss/agentic-delivery-team/issues/266).
+The owner performs these steps once, before starting automation. On Linux first
+follow the [protected App key-file setup](docs/v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+The [Linux key-file authentication decision](https://github.com/akhilvis-oss/agentic-delivery-team/issues/271)
+records that setup. The key user runs the service and agent CLIs; a different build
+user runs required tests. Neither root nor the current user is accepted.
+
+On Linux, create a service account (example name `adtbuild`):
+
+```sh
+sudo useradd --system --no-create-home --home-dir /var/empty --shell /usr/bin/false adtbuild
+```
+
+On macOS create a hidden service user using `dscl`. Choose an unused service UID
+and an appropriate existing group ID privately before replacing the placeholders:
+
+```sh
+sudo dscl . -create '/Users/<BUILD_USER>'
+sudo dscl . -create '/Users/<BUILD_USER>' UniqueID '<UNUSED_SERVICE_UID>'
+sudo dscl . -create '/Users/<BUILD_USER>' PrimaryGroupID '<SERVICE_GROUP_ID>'
+sudo dscl . -create '/Users/<BUILD_USER>' UserShell /usr/bin/false
+sudo dscl . -create '/Users/<BUILD_USER>' NFSHomeDirectory /var/empty
+sudo dscl . -create '/Users/<BUILD_USER>' IsHidden 1
+```
+
+Use `visudo` to add a rule with the real local names replacing these placeholders:
+
+```text
+<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env
+```
+
+This permits noninteractive `sudo -n` only as the build user, excluding other
+users (including root), direct shells and sudoedit. Because `env` can launch
+any program as the build user, the rule is **not a sandbox**.
+
+As the key user, run `chmod 700 ~`. Keep the toolchain outside that home, for
+example under `/opt/agentic-tools`, readable and executable by the build user
+and not writable by it. Include the configured Python, dependencies and Git.
+Create a scratch folder such as `/var/lib/agentic-build`, owned by the build
+user with mode 0700. Every parent must be searchable by the build user. Keep
+scratch outside the key user's home, all worktrees and agent homes, and never
+under `/private/tmp`. The service does not create or change this account,
+sudoers rule or scratch ownership.
+
+Set top-level `build_user` and `verification.scratch_dir` in both runner
+configs, `build_user` and `verification_scratch_dir` in the pool, and
+`runner.build_user` and `runner.verification.scratch_dir` in smoke settings.
+The pool's identity and scratch override each story's settings, including
+refreshed configurations. Loading checks types; starting and each verification
+check the user, scratch permissions and noninteractive `/usr/bin/true` probe.
+
+Agent CLI probes and phases use `HOME=<state_dir>/agent-cli-home` (0700),
+separate from `agent_home`; trusted Git keeps its existing environment.
+If sign-in needs the real HOME, such as macOS Keychain sign-in, store sign-in
+as files in `agent_home` instead. Before merge the owner checks `codex login
+status` and a Claude Code version probe with HOME changed, using the configured
+agent home. No live check is claimed by the automated tests.
+
+Required tests receive a bundle of the reviewed head over stdin, a private HOME
+in their run folder, and a filtered environment. Agent CLIs still run as the key
+user and can read keys. Pool slots share one build user and can interfere with
+one another. Processes calling `setsid` can survive a group kill. After a runner
+crash, the owner reconciles the receipt and removes the recorded run folder **as
+the build user**; the key user cannot recursively delete build-owned private
+folders. Do not remove other runs' folders or kill all processes of that user.
+Before merge, separate owner-run Linux and macOS checks must confirm key-file
+reads are denied and timeouts leave no live build-user processes.

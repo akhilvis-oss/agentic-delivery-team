@@ -31,6 +31,7 @@
     }
   },
   "runner": {
+    "build_user": "<BUILD_USER>",
     "agent_home": "<ABSOLUTE_SMOKE_AGENT_HOME>",
     "worker_model": "<WORKER_MODEL>",
     "reviewer_model": "<REVIEWER_MODEL>",
@@ -43,7 +44,7 @@
       "reviewer_flags": ["--ask-for-approval", "never", "--sandbox", "read-only"],
       "environment": {"CODEX_HOME": "{agent_home}"}
     },
-    "verification": {"commands": [["<ABSOLUTE_PYTHON_EXECUTABLE>", "-m", "unittest", "-q"]]},
+    "verification": {"scratch_dir": "<ABSOLUTE_BUILD_USER_SCRATCH_DIRECTORY>", "commands": [["<ABSOLUTE_PYTHON_EXECUTABLE>", "-m", "unittest", "-q"]]},
     "profile": {
       "worker_prompt": "Implement the approved smoke story and run its tests. Leave changes uncommitted.",
       "reviewer_prompt": "Review the exact candidate change against the approved story and verify its tests.",

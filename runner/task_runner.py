@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import contextlib
 import datetime as dt
 import errno
@@ -12,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import signal
@@ -21,6 +23,8 @@ import string
 import subprocess
 import tempfile
 import time
+import unicodedata
+import uuid
 from types import SimpleNamespace
 
 PROTOCOL = "agent-file-v1"
@@ -174,8 +178,7 @@ def git(config, *args):
 
 
 def environment(config):
-    # Allowlist instead of guessing every provider's API-key name. HOME retains
-    # its original meaning; agent-specific home selection is explicit config.
+    # Shared with trusted Git; agent CLI HOME is selected separately.
     env = {k: v for k, v in os.environ.items()
            if k in {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT"}}
     env.update({key: expand(value, config) for key, value in config["agent"].get("environment", {}).items()})
@@ -183,6 +186,12 @@ def environment(config):
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                 "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[key] = "2"
+    return env
+
+
+def agent_environment(config):
+    env = environment(config)
+    env["HOME"] = str(private_dir(Path(config["state_dir"]) / "agent-cli-home"))
     return env
 
 
@@ -226,8 +235,12 @@ def load_profile(path):
     return profile
 
 
-def load_config(path):
+def load_config(path, *, build_user=None, verification_scratch_dir=None):
     config = read(path)
+    if build_user is not None:
+        config["build_user"] = build_user
+    if verification_scratch_dir is not None:
+        config["verification"] = {**config.get("verification", {}), "scratch_dir": verification_scratch_dir}
     for key in ("worktree", "state_dir", "agent_home", "profile",
                 "branch", "worker_model", "reviewer_model"):
         if not isinstance(config.get(key), str) or not config[key].strip() or "<" in config[key]:
@@ -273,6 +286,7 @@ def load_config(path):
         if not Path(config["lifecycle_config"]).is_absolute():
             raise ValueError("Absolute lifecycle config required")
         lifecycle_api().load_config(config["lifecycle_config"])
+    build_user_options(config, required=bool(config.get("lifecycle_config")))
     verification_options(config)
     integration_api().options(config)
     return config
@@ -779,7 +793,7 @@ def check_cli(config):
         resolve_program(expand(config["agent"][key][0], config), config, key)
     args = [expand(arg, config) for arg in config["agent"]["version_command"]]
     try:
-        result = subprocess.run(args, cwd=config["worktree"], env=environment(config),
+        result = subprocess.run(args, cwd=config["worktree"], env=agent_environment(config),
                                 capture_output=True, text=True, timeout=10, check=True)
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         raise compatibility_failure("Agent CLI version probe failed; no model call made",
@@ -1167,6 +1181,11 @@ def verification_options(config):
     value = config.get("verification")
     if value is None:
         return None
+    if isinstance(value, dict) and set(value) == {"scratch_dir"}:
+        scratch = value["scratch_dir"]
+        if not isinstance(scratch, str) or not Path(scratch).is_absolute() or "<" in scratch:
+            raise ValueError("Verification scratch must be an absolute private directory")
+        return None
     if (not isinstance(value, dict) or set(value) - {"commands", "scratch_dir", "timeout_seconds"}
             or not isinstance(value.get("commands"), list) or not value["commands"]):
         raise ValueError("Verification requires explicit test argument arrays")
@@ -1214,10 +1233,182 @@ def verification_failures(output):
 def verification_environment(fixtures):
     # No agent-specific environment, provider keys, Git credentials or user config.
     env = {k: v for k, v in os.environ.items() if k in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT"}}
-    env.update(TMPDIR=str(fixtures), TMP=str(fixtures), TEMP=str(fixtures),
+    env.update(HOME=str(fixtures.parent), TMPDIR=str(fixtures), TMP=str(fixtures), TEMP=str(fixtures),
                PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_ATTR_NOSYSTEM="1", NO_COLOR="1", PY_COLORS="0")
     return env
+
+
+BUILD_SHELL = 'umask 077; cd -- "$1" || exit 126; shift; exec "$@"'
+HANDOVER = r'''umask 077
+mkdir -- "$1" || exit 120
+cd -- "$1" || exit 120
+mkdir fixtures empty-template || exit 120
+cat > source.bundle || exit 120
+git clone --no-checkout --no-hardlinks --dissociate --template=empty-template -- source.bundle checkout >/dev/null 2>&1 || exit 120
+cd checkout || exit 120
+test ! -e .git/objects/info/alternates || exit 121
+git -c core.hooksPath=/dev/null checkout --detach --force "$2" >/dev/null 2>&1 || exit 122
+test "$(git rev-parse HEAD)" = "$2" || exit 122
+git remote remove origin || exit 120
+'''
+HANDOVER_FAILURES = {120: "Required-test execution unavailable",
+                     121: "Required-test Git copy is not independent",
+                     122: "Required-test copy head mismatch"}
+
+
+def build_user_options(config, *, required=False):
+    user = config.get("build_user")
+    if user is None:
+        if required:
+            raise Blocked("Build user is required")
+        return None
+    if not isinstance(user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+        raise ValueError("Build user must be a populated OS user name")
+    options = config.get("verification")
+    scratch = options.get("scratch_dir") if isinstance(options, dict) else None
+    if (not isinstance(scratch, str) or not Path(scratch).is_absolute()
+            or "<" in scratch or "\0" in scratch):
+        raise ValueError("Build user requires an absolute verification scratch directory")
+    return user
+
+
+def build_identity(user):
+    return pwd.getpwnam(user)
+
+
+def key_identity():
+    return pwd.getpwuid(os.getuid())
+
+
+def build_groups(user, identity):
+    return os.getgrouplist(user, identity.pw_gid)
+
+
+def build_argv(config, env, argv):
+    return ["/usr/bin/sudo", "-n", "-u", config["build_user"], "--", "/usr/bin/env", "-i",
+            *[key + "=" + value for key, value in sorted(env.items())], *argv]
+
+
+def build_run(config, env, argv, *, input=None):
+    argv = build_argv(config, env, argv)
+    # subprocess.run kills its child on timeout/interruption. Never signal sudo:
+    # these fixed control operations only wait; test processes use build_stop.
+    proc = subprocess.Popen(argv, cwd="/", env={},
+                            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    stdout, _ = proc.communicate(input)
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout)
+
+
+def build_preflight(config, *, required=False):
+    user = build_user_options(config, required=required)
+    if user is None:
+        return
+    try:
+        identity = build_identity(user)
+    except KeyError:
+        raise Blocked("Build user does not exist") from None
+    if identity.pw_uid == 0:
+        raise Blocked("Build user must not be root")
+    key = key_identity()
+    if identity.pw_uid == key.pw_uid:
+        raise Blocked("Build user must differ from the current user")
+    scratch = Path(config["verification"]["scratch_dir"])
+    try:
+        info = scratch.stat()
+        if (scratch.is_symlink() or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != identity.pw_uid or stat.S_IMODE(info.st_mode) != 0o700):
+            raise Blocked("Required-test scratch must be 0700 and owned by the build user")
+        resolved = scratch.resolve()
+        ancestors = [parent.stat() for parent in resolved.parents]
+        try:
+            home = Path(key.pw_dir).stat()
+        except FileNotFoundError:
+            home = None  # A missing home has no filesystem identity to match.
+        if home is not None and any(os.path.samestat(parent, home) for parent in (info, *ancestors)):
+            raise Blocked("Required-test scratch must be outside the key user home")
+        if Path("/private/tmp") in (resolved, *resolved.parents):
+            raise Blocked("Required-test scratch must not be under /private/tmp")
+        groups = build_groups(user, identity)
+        for info in ancestors:
+            bit = 0o100 if info.st_uid == identity.pw_uid else 0o010 if info.st_gid in groups else 0o001
+            if not info.st_mode & bit:
+                raise Blocked("Required-test scratch parents must be searchable by the build user")
+        if build_run(config, verification_environment(scratch / "fixtures"), ["/usr/bin/true"]).returncode:
+            raise Blocked("Build user noninteractive probe failed")
+    except (OSError, subprocess.SubprocessError):
+        raise Blocked("Build user noninteractive probe failed") from None
+
+
+def build_shell(directory, argv):
+    return ["/bin/sh", "-c", BUILD_SHELL, "sh", str(directory), *argv]
+
+
+def build_stop(config, proc, folder):
+    # The session belongs to this run. Never signal sudo from the key user.
+    result = build_run(config, verification_environment(folder / "fixtures"),
+                       ["/bin/kill", "-KILL", "--", "-" + str(proc.pid)])
+    proc.wait(timeout=10)
+    if result.returncode not in (0, 1):
+        raise Blocked("Required-test group cleanup unavailable")
+
+
+def casefold_tree_component(name):
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def source_tree_checks(config, head):
+    # Resolve only reviewed Git metadata. Use conservative normalized names
+    # for every filesystem, and reject a tree with ambiguous spellings.
+    error = "Required-test copy contains an escaping symlink"
+    links = {}
+    spellings = {}
+    for row in filter(None, trusted_git(config, "ls-tree", "-r", "-z", "--full-tree", head).split(b"\0")):
+        meta, name = row.split(b"\t", 1)
+        mode, _, blob = meta.split()
+        if mode == b"160000":
+            raise Blocked("Required-test copies do not support submodules")
+        spelling = tuple(os.fsdecode(name).split("/"))
+        lookup = tuple(map(casefold_tree_component, spelling))
+        for depth in range(1, len(lookup) + 1):
+            prefix = spelling[:depth]
+            if spellings.setdefault(lookup[:depth], prefix) != prefix:
+                raise Blocked(error)
+        if mode == b"120000":
+            links[lookup] = os.fsdecode(trusted_git(config, "cat-file", "blob", blob.decode()))
+    for name in links:
+        pending, parts, hops = deque(spellings[name]), [], 0
+        while pending:
+            component = pending.popleft()
+            if component in {"", "."}:
+                continue
+            if component == "..":
+                if not parts:
+                    raise Blocked(error)
+                parts.pop()
+                continue
+            parts.append(casefold_tree_component(component))
+            target = links.get(tuple(parts))
+            if target is not None:
+                hops += 1
+                if target.startswith("/") or hops > 40:
+                    raise Blocked(error)
+                parts.pop()
+                pending.extendleft(reversed(target.split("/")))
+
+
+def build_copy(config, head, folder):
+    source_tree_checks(config, head)
+    if not SHA.fullmatch(head) or git(config, "rev-parse", "HEAD") != head:
+        raise Blocked("Required-test copy head mismatch")
+    bundle = trusted_git(config, "bundle", "create", "-", "HEAD")
+    result = build_run(config, verification_environment(folder / "fixtures"),
+                       build_shell(folder.parent, ["/bin/sh", "-c", HANDOVER, "sh", str(folder), head]),
+                       input=bundle)
+    if result.returncode:
+        raise Blocked(HANDOVER_FAILURES.get(result.returncode, "Required-test execution unavailable"))
+    return folder / "checkout"
 
 
 def verification_root(config, options):
@@ -1228,7 +1419,8 @@ def verification_root(config, options):
         raise Blocked("Required-test scratch directory unavailable")
     path = path.resolve()
     info = path.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    owner = build_identity(config["build_user"]).pw_uid if config.get("build_user") else os.getuid()
+    if info.st_uid != owner or info.st_mode & 0o077:
         raise Blocked("Required-test scratch must be private and owned by this user")
     worktrees = [Path(row.removeprefix("worktree ")).resolve()
                  for row in trusted_git(config, "worktree", "list", "--porcelain", "-z").decode().split("\0")
@@ -1241,6 +1433,7 @@ def verification_root(config, options):
 
 
 def verification_copy(config, head, folder):
+    source_tree_checks(config, head)
     # Independent object database/index: no linked worktree, hard links, user
     # hooks/config, alternates, remotes, smudge filters or uncommitted files.
     entries = trusted_git(config, "ls-tree", "-r", "-z", head).decode().split("\0")
@@ -1340,13 +1533,20 @@ def verify_required_tests(config, state, path, job):
     original = None
     folder = None
     try:
+        build_preflight(config, required=bool(config.get("lifecycle_config")))
         boundary = verification_boundary(config)
         original = verification_snapshot(boundary)
         root = verification_root(config, options)
-        folder = Path(tempfile.mkdtemp(prefix="check-", dir=root))
+        if config.get("build_user"):
+            folder = root / ("check-" + uuid.uuid4().hex)
+            entry["run_folder"] = str(folder)
+            save_job(config, path, job)
+            checkout = build_copy(config, head, folder)
+        else:
+            folder = Path(tempfile.mkdtemp(prefix="check-", dir=root))
+            (folder / "fixtures").mkdir(mode=0o700)
+            checkout = verification_copy(config, head, folder)
         fixtures = folder / "fixtures"
-        fixtures.mkdir(mode=0o700)
-        checkout = verification_copy(config, head, folder)
         log_root = private_dir(state / "test-runs" / job["id"] / ("attempt-" + str(len(runs))))
         for index, args in enumerate(verification_commands(config)):
             if config.get("lifecycle_config") and job["assignment"].get("lifecycle"):
@@ -1360,9 +1560,15 @@ def verify_required_tests(config, state, path, job):
             try:
                 with log.open("xb") as output:
                     log.chmod(0o600)
-                    proc = subprocess.Popen(args, cwd=checkout, env=verification_environment(fixtures),
+                    env = verification_environment(fixtures)
+                    argv = build_argv(config, env, build_shell(checkout, args)) if config.get("build_user") else args
+                    proc = subprocess.Popen(argv, cwd="/" if config.get("build_user") else checkout,
+                                            env={} if config.get("build_user") else env,
                                             stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                             start_new_session=True, umask=0o077)
+                    if config.get("build_user"):
+                        result["process_group"] = proc.pid
+                        save_job(config, path, job)
                     deadline = time.monotonic() + options["timeout_seconds"]
                     while proc.poll() is None:
                         if (state / "CANCEL").exists():
@@ -1372,13 +1578,20 @@ def verify_required_tests(config, state, path, job):
                         if log.stat().st_size > 8 * 1024 * 1024:
                             raise Blocked("Required-test output limit exceeded")
                         time.sleep(0.05)
+                if proc.returncode == -9:
+                    raise Blocked("Required tests killed")
                 result.update(exit_code=proc.returncode, status="passed" if proc.returncode == 0 else "failed")
             finally:
-                if proc is not None:
-                    stop_group(proc)
-                if result["status"] == "running":
-                    result.update(status="blocked", exit_code=proc.returncode if proc is not None else None)
-                result["finished_at"] = now()
+                try:
+                    if proc is not None:
+                        if config.get("build_user"):
+                            build_stop(config, proc, folder)
+                        else:
+                            stop_group(proc)
+                finally:
+                    if result["status"] == "running":
+                        result.update(status="blocked", exit_code=proc.returncode if proc is not None else None)
+                    result["finished_at"] = now()
             if log.stat().st_size > 8 * 1024 * 1024:
                 raise Blocked("Required-test output limit exceeded")
             raw = log.read_bytes()
@@ -1397,8 +1610,14 @@ def verify_required_tests(config, state, path, job):
         cleanup_failed = False
         try:
             if folder is not None:
-                shutil.rmtree(folder)
-        except OSError:
+                if config.get("build_user"):
+                    result = build_run(config, verification_environment(folder / "fixtures"),
+                                       ["/bin/rm", "-rf", "--", str(folder)])
+                    if result.returncode:
+                        raise OSError("Build-user cleanup failed")
+                else:
+                    shutil.rmtree(folder)
+        except (OSError, subprocess.SubprocessError):
             cleanup_failed = True
             entry.update(status="blocked", reason="verification_cleanup_unavailable")
         entry["finished_at"] = now()
@@ -1463,7 +1682,7 @@ def execute_phase(config, state, job_path, job, role):
             stderr_fd = os.open(folder / "stderr.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(stdout_fd, "wb") as stdout, os.fdopen(stderr_fd, "wb") as stderr:
                 proc = subprocess.Popen(command(config, role, output, output_schema, prompt_path),
-                                        cwd=config["worktree"], env=environment(config),
+                                        cwd=config["worktree"], env=agent_environment(config),
                                         stdin=stdin, stdout=stdout, stderr=stderr,
                                         start_new_session=True, umask=0o077)
                 job["child_pid"] = proc.pid
@@ -2089,6 +2308,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
+        build_preflight(config, required=bool(config.get("lifecycle_config")))
         state = private_dir(config["state_dir"])
         private_dir(config["agent_home"])
         private_dir(state / "tasks")

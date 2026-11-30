@@ -142,6 +142,7 @@ def test_required_test_integrity_stop_saved_work_cannot_continue(tmp_path, monke
     def mutate_during_verification(config, state, path, job):
         target = Path(config["worktree"]) / "delivery.txt"
         config["verification"] = {
+            "scratch_dir": config["verification"]["scratch_dir"],
             "commands": [[sys.executable, "-c",
                           "from pathlib import Path; Path(" + repr(str(target))
                           + ").write_text('changed during required tests\\n')"]],
