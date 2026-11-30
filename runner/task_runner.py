@@ -226,10 +226,11 @@ def load_profile(path):
     return profile
 
 
-def load_config(path, *, lifecycle_sync_job=None):
+def load_config(path, *, lifecycle_sync_job=None, lifecycle_phase_check=None):
     config = read(path)
-    # Only the service's explicit runtime handoff can supply this callback.
+    # Only the service's explicit runtime handoff can supply these callbacks.
     config.pop("_lifecycle_sync_job", None)
+    config.pop("_lifecycle_phase_check", None)
     for key in ("worktree", "state_dir", "agent_home", "profile",
                 "branch", "worker_model", "reviewer_model"):
         if not isinstance(config.get(key), str) or not config[key].strip() or "<" in config[key]:
@@ -279,6 +280,8 @@ def load_config(path, *, lifecycle_sync_job=None):
     integration_api().options(config)
     if lifecycle_sync_job is not None:
         config["_lifecycle_sync_job"] = lifecycle_sync_job
+    if lifecycle_phase_check is not None:
+        config["_lifecycle_phase_check"] = lifecycle_phase_check
     return config
 
 
@@ -1434,6 +1437,10 @@ def execute(config, state, job_path, job, role):
 
 
 def execute_phase(config, state, job_path, job, role):
+    phase_check = config.get("_lifecycle_phase_check")
+    if phase_check is not None:
+        phase_check()
+        previous = read(job_path)
     if config.get("pool_slot"):
         job.setdefault("phase_slots", []).append({"round": job["round"], "role": role,
                                                   "slot": config["pool_slot"], "head": git(config, "rev-parse", "HEAD")})
@@ -1460,6 +1467,17 @@ def execute_phase(config, state, job_path, job, role):
                          "Never infer balances or read session files. Set rate_limited only for an explicit quota/rate-limit error.\n")
     job.update(status="running_" + role, updated_at=now())
     save_job(config, job_path, job)
+    if phase_check is not None:
+        try:
+            phase_check()
+        except Exception:
+            # No child has run. Keep the previous durable assignment and
+            # remove our unused phase files so recovery can use this round.
+            job.clear()
+            job.update(previous)
+            save_job(config, job_path, job, sync_lifecycle=False)
+            shutil.rmtree(folder)
+            raise
     proc = None
     try:
         with prompt_path.open("rb") as stdin:
@@ -1574,7 +1592,7 @@ def lifecycle_api():
     return _LIFECYCLE
 
 
-def save_job(config, path, job):
+def save_job(config, path, job, *, sync_lifecycle=True):
     job["schema_version"] = 2
     save(path, job)
     if job["status"] == "waiting_system" or job.get("retry_local_end"):
@@ -1598,7 +1616,7 @@ def save_job(config, path, job):
     if job.get("readiness_sessions") and job["status"] in TERMINAL - {"ready_for_integration"}:
         receipt["readiness_sessions"] = 1
     save(Path(config["state_dir"]) / "receipts" / f"{job['id']}.json", receipt)
-    if (config.get("lifecycle_config") and job["assignment"].get("lifecycle")
+    if (sync_lifecycle and config.get("lifecycle_config") and job["assignment"].get("lifecycle")
             and not job.get("retry_phase_running")
             and (not job.get("stop_saving") or job.get("stop_ready"))):
         try:
@@ -2060,6 +2078,9 @@ def run_once(config, state=None, client=None, *, task_id=None):
             job.update(status="blocked", error=str(exc), updated_at=now(),
                        blocked_reason=getattr(exc, "blocked_reason", block_reason(prerequisite)))
         except Exception:
+            phase_check = config.get("_lifecycle_phase_check")
+            if phase_check is not None:
+                phase_check()
             job.update(status="failed", error="Execution or integrity check failed; inspect private logs",
                        updated_at=now())
         job.pop("retry_phase_running", None)

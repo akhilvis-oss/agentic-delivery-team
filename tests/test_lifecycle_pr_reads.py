@@ -219,6 +219,97 @@ def test_indirect_product_setup_failure_aborts_poll_after_durable_job_save(tmp_p
     assert service.heartbeat(cfg) == 300
 
 
+@pytest.mark.parametrize("site", ["enqueue", "phase"])
+def test_indirect_product_setup_failure_defers_worker_without_launch(tmp_path, monkeypatch, site):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    del hub.issues[1]
+    add(hub, 2)
+
+    class InterruptedDispatch(BaseException):
+        pass
+
+    def stop_after_dispatch(*args, **kwargs):
+        raise InterruptedDispatch
+
+    if site == "enqueue":
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "enqueue", stop_after_dispatch)
+            with pytest.raises(InterruptedDispatch):
+                service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    else:
+        service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    claim, = claims(cfg)
+    before_heartbeat = service.heartbeat(cfg)
+    job_dir = Path(cfg["state_dir"]) / "jobs" / claim["job"] / "runner-state"
+    job_path = job_dir / "tasks" / (claim["job"] + ".json")
+    receipt_path = job_dir / "receipts" / job_path.name
+    before_job = core.read(job_path) if job_path.exists() else None
+    before_receipt = receipt_path.read_bytes() if receipt_path.exists() else None
+    pending = queue_owner_merge(cfg, hub)
+    hub.issue(3, "in-review")
+    earlier = core.public_record(cfg, 3, "earlier-work", 0, "needs-owner")
+    earlier["timestamp"] = "2026-01-01T00:00:00+00:00"
+    older_outbox = core.queue(cfg, earlier)
+    add(hub, 4)
+    cfg["app_auth"] = {"product": {}}
+
+    writer = hub.client()
+    product = hub.client("product")
+    issue = writer.issue
+    missing = core.Unavailable("synthetic Product construction failure")
+    interrupted, attempts, launches = [], [], []
+    popen = runner.subprocess.Popen
+
+    class AttemptedLaunch(BaseException):
+        pass
+
+    def intercept_spawn(args, *positional, **keywords):
+        if args and args[0] == "/must-not-launch":
+            launches.append(args[0])
+            raise AttemptedLaunch
+        return popen(args, *positional, **keywords)
+
+    def issue_read(number):
+        if number == 3 and not interrupted:
+            interrupted.append(number)
+            raise core.Unavailable("earlier issue read failed")
+        return issue(number)
+
+    def construct(cfg, role="runner"):
+        if role == "runner":
+            return writer
+        attempts.append(core.read(job_path)["status"])
+        if len(attempts) == 1:
+            raise missing
+        return product
+
+    monkeypatch.setattr(runner.subprocess, "Popen", intercept_spawn)
+    monkeypatch.setattr(writer, "issue", issue_read)
+    monkeypatch.setattr(core, "GitHub", construct)
+    pr_client = core.pull_request_client(cfg)
+    with pytest.raises(core.Unavailable) as failure:
+        service.poll(cfg, writer, clock=lambda: 200, pr_client=pr_client)
+    assert failure.value is missing
+    assert attempts == ["queued" if site == "enqueue" else "running_worker"]
+    assert launches == []
+    assert core.read(pending)["status"] == "unsynced"
+    assert core.read(older_outbox)["status"] == "synced"
+    assert core.read(job_path)["status"] == core.read(receipt_path)["status"] == "queued"
+    if before_job is not None:
+        assert core.read(job_path) == before_job
+        assert receipt_path.read_bytes() == before_receipt
+    assert not list((job_dir / "runs").glob("*/*"))
+    assert core.state(hub.issues[2]) == "dispatched"
+    assert core.state(hub.issues[4]) == "approved"
+    assert started(cfg) == [2]
+    assert service.heartbeat(cfg) == before_heartbeat
+
+    with pytest.raises(AttemptedLaunch):
+        service.poll(cfg, writer, clock=lambda: 300, pr_client=pr_client)
+    assert launches == ["/must-not-launch"]
+    assert core.read(pending)["status"] == "synced"
+
+
 @pytest.mark.parametrize("runner_app", [False, True])
 def test_poll_without_product_app_keeps_ordinary_client(tmp_path, monkeypatch, runner_app):
     cfg, hub = pending_pr(tmp_path, monkeypatch)

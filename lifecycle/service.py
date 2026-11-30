@@ -79,7 +79,8 @@ class _PollPullRequestReads:
 def load_job_config(runner, path, pr_client):
     if pr_client is None:
         return runner.load_config(path)
-    return runner.load_config(path, lifecycle_sync_job=pr_client.sync_job)
+    return runner.load_config(path, lifecycle_sync_job=pr_client.sync_job,
+                              lifecycle_phase_check=pr_client.check)
 
 
 def runner_module():
@@ -1738,6 +1739,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                                            "reason": claim["previous_stop_reason"]}
                                           if claim.get("continued_from") and not claim["primary"] else None),
                         )
+                        if pr_client is not None:
+                            pr_client.check()
                     else:
                         existing = runner.read(job_path)
                         if (
