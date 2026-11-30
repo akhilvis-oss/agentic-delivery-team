@@ -1,4 +1,6 @@
 {
+  "build_user": "<BUILD_USER>",
+  "verification_scratch_dir": "<ABSOLUTE_BUILD_USER_SCRATCH_DIRECTORY>",
   "repository_root": "<ABSOLUTE_SOURCE_REPOSITORY>",
   "worktree_root": "<ABSOLUTE_OWNED_WORKTREE_ROOT_OUTSIDE_REPOSITORY>",
   "state_dir": "<ABSOLUTE_PRIVATE_POOL_STATE_OUTSIDE_REPOSITORY>",

@@ -12,30 +12,33 @@ other vendors are supported by configuration, not a compatibility claim.
 
 ## Private setup
 
-**Supported setup: a dedicated OS user for the pool.** Limit that user's access to
-the project and the tool, agent, state and scratch files it needs. It must have no
-Keychain items and no GitHub credentials (including `gh` login, tokens, SSH keys or
-credential-helper entries). Keep the lifecycle service and its App private keys
-under a **different OS user**; the pool user must not be able to read that user's
-files or Keychain. Configure filesystem permissions accordingly. Separate agent
-homes and bot identities do not provide this OS-user separation. Account creation
-and permission changes are owner-operated; the pool does not provision them.
+The key user runs the pool, lifecycle and agent CLIs. Required tests use a
+separate build user. Follow [owner account setup](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only):
+Linux `useradd --system`, or a hidden macOS `dscl` service user, shell
+`/usr/bin/false`, home `/var/empty`. Protect the key user's home with `chmod 700 ~`.
+The sudoers line `<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env` excludes
+other users including root, direct shells and sudoedit, but env can run any
+program as the build user; it is not a sandbox.
 
-Required tests execute **builder-written code**, including tests, `conftest.py` and
-imported modules, **outside the agent sandbox**, with the runner OS user's full
-access and network connectivity. This is the same trust as running an AI-written
-pull request's tests on your own machine. Approving a command such as `pytest`
-does not approve or constrain all the code it loads. A filtered environment and a
-disposable copy do not prevent access to files, credentials or Keychain items that
-the runner user can read, including through `/usr/bin/security`, or network use.
-Source-integrity checks detect changes after execution; they cannot undo disclosure
-or other host/network effects. An optional test sandbox is tracked in [#73](https://github.com/akhilvis-oss/agentic-delivery-team/issues/73)
-and is not provided by this change. See also [Security](../SECURITY.md#using-the-kit-safely).
+Set pool-level `build_user` and `verification_scratch_dir`; they override both
+story values, including recreated/refreshed configs. Scratch must already be
+build-owned, 0700, outside key HOME, worktrees and agent homes, never under
+`/private/tmp`, with searchable parents. Keep the toolchain outside key HOME,
+readable/executable by the build user and not writable by it. Linux keys use
+[#271's protected key-file setup](v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+
+CLI probes and phases have private HOME under each state's `agent-cli-home`;
+trusted Git is unchanged. Put real-HOME-dependent sign-in files in `agent_home`.
+The owner checks Codex login status and a Claude version probe with HOME changed
+before merge. Agent CLIs still run as the key user and can read keys. Slots share
+one build user, so slot homes do not isolate required tests from one another.
+A `setsid` descendant can survive group kill; reconcile crashes and clean each
+recorded run folder as the build user, never by killing all of that user's jobs.
 
 Copy `runner/pool.example.json` outside every repository and worktree. Keep its
 directory 0700 and files 0600. Fill in placeholders locally. It contains commands,
 agent homes and budgets and must never be committed. Existing standalone runner
-configs keep working without this file; no migration, daemon or service is installed.
+configs without lifecycle can still omit build_user; no daemon or service is installed.
 
 Each slot has a unique ID, agent definition, models and isolated agent home outside
 **every registered worktree**, the source repository and pool state. Supply accepted
@@ -143,18 +146,14 @@ include the exact head, argv, exit status, timestamps, output hash/tail and repo
 counts. Unrecognized counts remain unavailable. Failed required tests cannot become
 integration readiness through a reviewer PASS.
 
-Tests receive a filtered environment that omits agent credentials and user Git
-configuration variables; this does not restrict filesystem, Keychain or network access.
-The timeout defaults to the job phase timeout (1,800 seconds); optional pool keys
-`verification_timeout_seconds` (1–3,600) and `verification_scratch_dir` configure it.
-By default scratch is created under each private runner state directory. An explicit
-scratch directory must already exist, be owned by the current user, have mode 0700,
-and be outside every registered worktree and agent home. Unavailable scratch, inability
-to launch tests, cancellation, timeout or failed cleanup returns `blocked`, without
-launching the reviewer. See [runner verification and recovery](task-runner.md#runner-owned-required-tests).
-These commands execute builder-written code with the runner user's access outside
-the agent sandbox. Use the dedicated OS-user setup above; the copy is not an OS
-sandbox. Never give test commands credentials. A rebase conflict is left intact
+Tests receive a filtered environment and a private HOME. OS user separation
+restricts key-user files; network access remains available.
+The timeout defaults to the job phase timeout (1,800 seconds); pool keys
+`verification_timeout_seconds` (optional, 1–3,600) and required `verification_scratch_dir` configure it.
+Scratch is required and validated against the build user's ownership and mode
+0700. Unavailable scratch, launch, cancellation, timeout or cleanup blocks without
+launching the reviewer. See [verification and recovery](task-runner.md#runner-owned-required-tests).
+The bundle copy and build user do not provide a network sandbox. Never give tests credentials. A rebase conflict is left intact
 and blocks for the owner: no resolution, reset, abort, force-push or dirty-worktree
 discard is automatic. Test failure, branch drift, unavailable reviewers, quota and
 another main change during refresh also block readiness. Integration detection uses Git ancestry; squashed or cherry-picked work needs owner reconciliation. Check main again immediately

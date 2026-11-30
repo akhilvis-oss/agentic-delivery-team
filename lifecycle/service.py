@@ -144,6 +144,13 @@ def validate_local(cfg):
         raise ValueError("Invalid base branch")
 
 
+def validate_build_users(cfg):
+    runner = runner_module()
+    for field in ("runner_config", "primary_runner_config"):
+        config = core.read(cfg[field])
+        runner.build_preflight(config, required=True)
+
+
 def claim_event(cfg, issue, events, changed=True):
     # Defer the event request until changed/open/admission checks pass.
     if not changed or not core.can_start(issue) or core.state(issue) not in {"approved", "needs-primary"}:
@@ -2034,6 +2041,8 @@ def main(argv=None):
         )
         print(json.dumps(watchdog(cfg, client)))
         return 0
+    if args.action in {"serve", "run-once"}:
+        validate_build_users(cfg)
     client = core.GitHub(cfg)
     if args.action == "reconcile":
         print(json.dumps(core.reconcile(cfg, jobs(cfg), client)))

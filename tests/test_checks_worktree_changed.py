@@ -29,7 +29,7 @@ def test_integrity_stop_code_through_job_receipt_notice_without_review_or_replay
 
     def changed(config, state, path, job):
         target = Path(config['worktree']) / 'delivery.txt'
-        config['verification'] = dict(commands=[[
+        config['verification'] = dict(scratch_dir=config['verification']['scratch_dir'], commands=[[
             sys.executable, '-B', '-c',
             'from pathlib import Path; Path(' + repr(str(target)) + ").write_text('changed\\n')"]],
             timeout_seconds=3)

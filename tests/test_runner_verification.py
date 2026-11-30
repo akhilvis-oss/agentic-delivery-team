@@ -161,7 +161,7 @@ def test_environment_does_not_forward_agent_credentials(setup, monkeypatch):
     cfg, state, path, job = prepared(setup)
     monkeypatch.setenv('GH_TOKEN', 'synthetic-secret')
     monkeypatch.setenv('API_KEY', 'synthetic-secret')
-    configure(cfg, "import os; assert 'GH_TOKEN' not in os.environ; assert 'API_KEY' not in os.environ; assert 'HOME' not in os.environ")
+    configure(cfg, "import os; assert 'GH_TOKEN' not in os.environ; assert 'API_KEY' not in os.environ; assert os.environ['HOME'] == str(__import__('pathlib').Path(os.environ['TMPDIR']).parent)")
     assert runner.verify_required_tests(cfg, state, path, job)['status'] == 'passed'
 
 
@@ -448,3 +448,368 @@ def test_worker_blocked_cause_rejects_untrusted_values(cause):
     value.update(blocked_check='story_tests', blocked_cause=cause)
     with pytest.raises(ValueError, match='Invalid blocked cause'):
         runner.validate_result(value, 'worker')
+
+
+def isolated_config(cfg, tmp_path):
+    scratch = tmp_path / 'isolated-build'
+    scratch.mkdir(mode=0o700)
+    cfg['build_user'] = 'fixture-build'
+    cfg['verification'] = {'scratch_dir': str(scratch),
+                           'commands': [[sys.executable, '-c', 'pass']], 'timeout_seconds': 2}
+    return scratch
+
+
+def test_build_user_bundle_handover_and_cleanup(setup, tmp_path, monkeypatch):
+    cfg, state, path, job = prepared(setup)
+    scratch = isolated_config(cfg, tmp_path)
+    cfg['verification']['commands'] = [[sys.executable, '-c',
+        "import os,pathlib; assert pathlib.Path(os.environ['HOME']) == pathlib.Path.cwd().parent; "
+        "assert not pathlib.Path('.git/objects/info/alternates').exists()"]]
+    calls = []
+    original = runner.build_argv
+
+    def capture(config, env, argv):
+        calls.append((dict(env), list(argv)))
+        return original(config, env, argv)
+
+    monkeypatch.setattr(runner, 'build_argv', capture)
+    monkeypatch.setattr(runner, 'stop_group', lambda _: pytest.fail('must not signal sudo'))
+    assert runner.verify_required_tests(cfg, state, path, job)['status'] == 'passed'
+    assert calls[0][1] == ['/usr/bin/true']
+    test = next(argv for _, argv in calls if argv[:3] == ['/bin/sh', '-c', runner.BUILD_SHELL]
+                and argv[4].endswith('/checkout'))
+    assert test[5:] == cfg['verification']['commands'][0]
+    kill = next(argv for _, argv in calls if argv[0] == '/bin/kill')
+    assert kill[:4] == ['/bin/kill', '-KILL', '--', kill[3]] and kill[3].startswith('-')
+    cleanup = calls[-1][1]
+    assert cleanup[:3] == ['/bin/rm', '-rf', '--']
+    assert Path(cleanup[3]).parent == scratch
+    assert not list(scratch.iterdir())
+
+
+def test_exact_sudo_prefix_and_cwd(build_boundary, monkeypatch):
+    cfg = {'build_user': 'fixture-build'}
+    prefix = build_boundary.original_argv[id(runner)]
+    argv = ['/usr/bin/true']
+    assert prefix(cfg, {'HOME': '/run', 'PATH': '/tools'}, argv) == [
+        '/usr/bin/sudo', '-n', '-u', 'fixture-build', '--', '/usr/bin/env', '-i',
+        'HOME=/run', 'PATH=/tools', '/usr/bin/true']
+    for command in (argv, ['/bin/kill', '-KILL', '--', '-2345'],
+                    ['/bin/rm', '-rf', '--', '/scratch/check-one'],
+                    runner.build_shell('/scratch/check-one/checkout', ['tool', '--test'])):
+        seen = []
+        monkeypatch.setattr(runner, 'build_argv', prefix)
+        from types import SimpleNamespace
+        def process(args, **kw):
+            seen.append((args, kw))
+            return SimpleNamespace(returncode=0, communicate=lambda data: (b'', None))
+        monkeypatch.setattr(runner.subprocess, 'Popen', process)
+        runner.build_run(cfg, {'HOME': '/run'}, command)
+        assert seen[0][0] == prefix(cfg, {'HOME': '/run'}, command)
+        assert seen[0][1]['cwd'] == '/' and seen[0][1]['env'] == {}
+    assert runner.BUILD_SHELL == 'umask 077; cd -- "$1" || exit 126; shift; exec "$@"'
+
+
+@pytest.mark.parametrize('case,message', [
+    ('missing', 'Build user is required'),
+    ('unknown', 'Build user does not exist'),
+    ('root', 'Build user must not be root'),
+    ('current', 'Build user must differ from the current user'),
+    ('probe', 'Build user noninteractive probe failed'),
+    ('mode', 'Required-test scratch must be 0700 and owned by the build user'),
+    ('home', 'Required-test scratch must be outside the key user home'),
+    ('parents', 'Required-test scratch parents must be searchable by the build user')])
+def test_build_user_refusals(setup, tmp_path, monkeypatch, case, message):
+    import os
+    from types import SimpleNamespace
+    cfg, _, _, _ = setup
+    scratch = isolated_config(cfg, tmp_path)
+    if case == 'missing':
+        cfg.pop('build_user')
+    elif case == 'unknown':
+        cfg['build_user'] = 'unknown-build'
+    elif case in {'root', 'current'}:
+        uid = 0 if case == 'root' else runner.key_identity().pw_uid
+        monkeypatch.setattr(runner, 'build_identity', lambda _: SimpleNamespace(pw_uid=uid, pw_gid=os.getgid()))
+    elif case == 'probe':
+        monkeypatch.setattr(runner, 'build_run', lambda *a, **kw: SimpleNamespace(returncode=1))
+    elif case == 'mode':
+        scratch.chmod(0o755)
+    elif case == 'home':
+        monkeypatch.setattr(runner, 'key_identity', lambda: SimpleNamespace(
+            pw_uid=os.getuid() + 100000, pw_dir=str(tmp_path)))
+    elif case == 'parents':
+        original_stat = Path.stat
+        def unsearchable(path, *args, **kwargs):
+            info = original_stat(path, *args, **kwargs)
+            if path == tmp_path:
+                values = list(info)
+                values[0] &= ~0o111
+                return os.stat_result(values)
+            return info
+        monkeypatch.setattr(Path, 'stat', unsearchable)
+    try:
+        with pytest.raises(runner.Blocked, match=message):
+            runner.build_preflight(cfg, required=True)
+    finally:
+        tmp_path.chmod(0o700)
+
+
+@pytest.mark.parametrize('user,scratch', [(None, '/scratch'), (3, '/scratch'),
+                                         ('fixture-build', None), ('fixture-build', 'relative')])
+def test_build_user_config_presence_and_types(user, scratch):
+    cfg = {'build_user': user, 'verification': {'scratch_dir': scratch}}
+    with pytest.raises((runner.Blocked, ValueError)):
+        runner.build_user_options(cfg, required=True)
+
+
+def test_standalone_without_lifecycle_keeps_same_user():
+    assert runner.build_preflight({}) is None
+
+
+@pytest.mark.parametrize('code,message', list(runner.HANDOVER_FAILURES.items()))
+def test_handover_fixed_exit_codes(setup, tmp_path, monkeypatch, code, message):
+    from types import SimpleNamespace
+    cfg, _, _, job = prepared(setup)
+    scratch = isolated_config(cfg, tmp_path)
+    monkeypatch.setattr(runner, 'build_run', lambda *a, **kw: SimpleNamespace(returncode=code))
+    with pytest.raises(runner.Blocked, match=message):
+        runner.build_copy(cfg, job['head_commit'], scratch / 'check-one')
+
+
+def test_handover_script_checks_independence_and_head(tmp_path):
+    import os
+    import subprocess
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    fake = tools / 'git'
+    fake.write_text('''#!/bin/sh
+case "$1" in
+clone) mkdir -p checkout/.git/objects/info; if [ "$CASE" = alternates ]; then touch checkout/.git/objects/info/alternates; fi ;;
+rev-parse) echo wrong-head ;;
+esac
+exit 0
+''')
+    fake.chmod(0o700)
+    for case, code in [('alternates', 121), ('head', 122)]:
+        folder = tmp_path / case
+        result = subprocess.run(['/bin/sh', '-c', runner.HANDOVER, 'sh', str(folder), 'expected-head'],
+                                cwd=tmp_path, env={'PATH': str(tools) + os.pathsep + os.environ['PATH'],
+                                                  'CASE': case}, input=b'synthetic bundle')
+        assert result.returncode == code
+    assert subprocess.run(['/bin/sh', '-c', runner.HANDOVER, 'sh', str(tmp_path), 'head'],
+                          cwd=tmp_path, input=b'').returncode == 120
+
+
+def test_source_symlinks_resolve_components_before_parent_traversal(setup, monkeypatch):
+    cfg, _, _, _ = setup
+    # a/alias -> ../root, a/link -> alias/../../outside escapes only after following alias.
+    links = {'alias': b'../root', 'link': b'alias/../../outside'}
+    rows = b'120000 blob alias\ta/alias\0' + b'120000 blob link\ta/link\0'
+    monkeypatch.setattr(runner, 'trusted_git', lambda c, *args:
+                        rows if args[0] == 'ls-tree' else links[args[-1]])
+    with pytest.raises(runner.Blocked, match='escaping symlink'):
+        runner.source_tree_checks(cfg, 'a' * 40)
+
+
+@pytest.mark.parametrize('alias, escapes', [
+    (b'B/../x', True),       # B folds to link dir/b -> .., so ../x leaves the tree
+    (b'B/x', False),         # same case-variant alias, resolving inside the tree
+    (b'b/../x', True),       # exact spelling escapes the same way
+])
+def test_source_tree_combines_case_folding_with_escape_resolution(monkeypatch, alias, escapes):
+    # Synthetic Git metadata only: dir/b -> .. stays inside the tree on its own;
+    # dir/a reaches outside only if B is resolved case-insensitively as dir/b.
+    head = 'a' * 40
+    rows = b'120000 blob b\tdir/b\0' + b'120000 blob a\tdir/a\0'
+    targets = {'b': b'..', 'a': alias}
+    monkeypatch.setattr(runner, 'trusted_git', lambda cfg, op, *a: rows if op == 'ls-tree' else targets[a[-1]])
+    if escapes:
+        with pytest.raises(runner.Blocked, match='^Required-test copy contains an escaping symlink$'):
+            runner.source_tree_checks({}, head)
+    else:
+        assert runner.source_tree_checks({}, head) is None
+
+
+def test_source_symlink_alias_ignores_unreadable_build_user_scratch(setup, tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    cfg, _, _, _ = prepared(setup)
+    scratch = isolated_config(cfg, tmp_path)
+    repo = Path(cfg['worktree'])
+    (repo / 'fixtures').mkdir()
+    (repo / 'fixtures/note.txt').write_text('benign fixture\n')
+    (repo / 'alias').symlink_to('FIXTURES/note.txt')
+    runner.git(cfg, 'add', 'fixtures/note.txt', 'alias')
+    head = fixtures.commit(cfg)
+    original_stat = os.stat
+    touched = []
+
+    def build_owned_scratch(path, *args, **kwargs):
+        name = Path(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else None
+        if name is not None and scratch in name.parents:
+            touched.append(name)
+            raise PermissionError
+        info = original_stat(path, *args, **kwargs)
+        if name == scratch:
+            touched.append(name)
+            values = list(info)
+            values[4] = os.getuid() + 100000
+            return os.stat_result(values)
+        return info
+
+    with monkeypatch.context() as check:
+        check.setattr(os, 'stat', build_owned_scratch)
+        check.setattr(runner, 'build_run', lambda *a, **kw: SimpleNamespace(returncode=0))
+        assert runner.build_copy(cfg, head, scratch / 'check-one') == scratch / 'check-one/checkout'
+    assert touched == []
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize('directories', [('Folder', 'folder'), ('café', 'cafe\u0301')])
+def test_source_tree_refuses_ambiguous_directory_aliases(monkeypatch, directories):
+    head = 'a' * 40
+    rows = ''.join(f'100644 blob {index}\t{name}/note{index}.txt\0'
+                   for index, name in enumerate(directories)).encode()
+
+    calls = []
+
+    def source_git(config, *args):
+        calls.append(args)
+        return rows
+
+    monkeypatch.setattr(runner, 'trusted_git', source_git)
+    with pytest.raises(runner.Blocked, match='^Required-test copy contains an escaping symlink$'):
+        runner.source_tree_checks({}, head)
+    assert calls == [('ls-tree', '-r', '-z', '--full-tree', head)]
+
+
+@pytest.mark.parametrize('target', [b'/', b'..', b'link'])
+def test_source_tree_refuses_invalid_link_metadata(monkeypatch, target):
+    head = 'a' * 40
+    rows = b'120000 blob synthetic\tlink\0'
+    monkeypatch.setattr(runner, 'trusted_git', lambda cfg, op, *a: rows if op == 'ls-tree' else target)
+    with pytest.raises(runner.Blocked, match='^Required-test copy contains an escaping symlink$'):
+        runner.source_tree_checks({}, head)
+
+
+def test_build_preflight_rejects_home_alias_by_directory_identity(setup, tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    cfg, _, _, _ = setup
+    home_alias = tmp_path / 'HOME-FIXTURE'
+    home_alias.mkdir()
+    home = tmp_path / 'home-fixture'
+    isolated_config(cfg, home_alias)
+    original_stat, original_resolve = Path.stat, Path.resolve
+
+    def synthetic_stat(path, *args, **kwargs):
+        return original_stat(home_alias if path == home else path, *args, **kwargs)
+
+    def synthetic_resolve(path, *args, **kwargs):
+        return path if path == home else original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', synthetic_stat)
+    monkeypatch.setattr(Path, 'resolve', synthetic_resolve)
+    monkeypatch.setattr(runner, 'key_identity', lambda: SimpleNamespace(
+        pw_uid=os.getuid() + 100000, pw_dir=str(home)))
+    monkeypatch.setattr(runner, 'build_run', lambda *a, **kw: SimpleNamespace(returncode=0))
+    with pytest.raises(runner.Blocked, match='^Required-test scratch must be outside the key user home$'):
+        runner.build_preflight(cfg, required=True)
+
+
+def test_private_cli_home_leaves_trusted_git_environment_unchanged(setup, monkeypatch):
+    import os
+    cfg, state, _, _ = setup
+    monkeypatch.setenv('HOME', str(state / 'real-home'))
+    before = runner.environment(cfg)
+    env = runner.agent_environment(cfg)
+    assert env['HOME'] == str(state / 'agent-cli-home')
+    assert Path(env['HOME']).stat().st_mode & 0o777 == 0o700
+    assert runner.environment(cfg) == before
+    calls = []
+    original = runner.subprocess.run
+
+    def capture(argv, **kw):
+        calls.append(kw['env'])
+        return original(argv, **kw)
+
+    monkeypatch.setattr(runner.subprocess, 'run', capture)
+    runner.git(cfg, 'rev-parse', 'HEAD')
+    assert calls[-1]['HOME'] == os.environ['HOME']
+
+
+@pytest.mark.parametrize('mode', ['timeout', 'cancel', 'cleanup'])
+def test_build_user_failure_recovery_targets_only_run(setup, tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+    cfg, state, path, job = prepared(setup)
+    scratch = isolated_config(cfg, tmp_path)
+    other = scratch / 'other-run'
+    other.mkdir(mode=0o700)
+    (other / 'keep').write_text('independent run')
+    cfg['verification']['commands'] = [[sys.executable, '-c',
+        'import time; time.sleep(20)' if mode != 'cleanup' else 'pass']]
+    cfg['verification']['timeout_seconds'] = 1
+    if mode == 'cancel':
+        (state / 'CANCEL').touch()
+    original = runner.build_run
+    calls = []
+
+    def run(config, env, argv, **kw):
+        calls.append(list(argv))
+        if mode == 'cleanup' and argv[0] == '/bin/rm':
+            return SimpleNamespace(returncode=1)
+        return original(config, env, argv, **kw)
+
+    monkeypatch.setattr(runner, 'build_run', run)
+    with pytest.raises(runner.Blocked):
+        runner.verify_required_tests(cfg, state, path, job)
+    assert job['verification_runs'][-1]['status'] == 'blocked'
+    assert (other / 'keep').read_text() == 'independent run'
+    cleanup = next(argv for argv in calls if argv[0] == '/bin/rm')
+    assert Path(cleanup[-1]).parent == scratch and Path(cleanup[-1]) != other
+    if mode == 'cleanup':
+        assert job['verification_runs'][-1]['reason'] == 'verification_cleanup_unavailable'
+        assert Path(cleanup[-1]).is_dir()
+        runner.shutil.rmtree(cleanup[-1])
+    else:
+        assert not Path(cleanup[-1]).exists()
+        assert job['verification_runs'][-1]['results'][0]['exit_code'] == -9
+        assert any(argv[:3] == ['/bin/kill', '-KILL', '--'] for argv in calls)
+
+
+@pytest.mark.parametrize('case', ['missing', 'user_type', 'scratch_type', 'relative'])
+def test_build_user_validated_at_runner_load(setup, tmp_path, monkeypatch, case):
+    cfg, _, _, _ = setup
+    isolated_config(cfg, tmp_path)
+    path, settings = fixtures.populated_config(setup, tmp_path)
+    settings['lifecycle_config'] = str(tmp_path / 'lifecycle.json')
+    from types import SimpleNamespace
+    monkeypatch.setattr(runner, '_LIFECYCLE', SimpleNamespace(load_config=lambda _: {}))
+    if case == 'missing':
+        settings.pop('build_user')
+    elif case == 'user_type':
+        settings['build_user'] = 3
+    elif case == 'scratch_type':
+        settings['verification']['scratch_dir'] = []
+    else:
+        settings['verification']['scratch_dir'] = 'relative'
+    runner.save(path, settings)
+    with pytest.raises(ValueError):
+        runner.load_config(path)
+
+
+
+def test_build_control_interruption_never_signals_sudo(monkeypatch):
+    class Process:
+        def communicate(self, data):
+            raise KeyboardInterrupt
+
+        def kill(self):
+            pytest.fail('must not signal sudo')
+
+        terminate = kill
+
+    monkeypatch.setattr(runner.subprocess, 'Popen', lambda *a, **kw: Process())
+    with pytest.raises(KeyboardInterrupt):
+        runner.build_run({'build_user': 'fixture-build'}, {}, ['/usr/bin/true'])

@@ -19,7 +19,8 @@ def settings(cfg, field, integration):
         value.pop("integration", None)
     else:
         value["integration"] = integration
-    value["verification"] = {"commands": [[sys.executable, "-c", "print('1 passed')"]],
+    value["verification"] = {"scratch_dir": value["verification"]["scratch_dir"],
+                             "commands": [[sys.executable, "-c", "print('1 passed')"]],
                              "timeout_seconds": 5}
     core.save(cfg[field], value)
 

@@ -17,6 +17,33 @@ Store their private keys in the local Keychain using the existing App authentica
 
 Use the same private `lock_dir` for every invocation targeting a scratch repository. Keep it outside the running service's state. The per-repository nonblocking lock refuses concurrent runs; any open issue or PR also refuses admission. Use a separate scratch repository for each independent harness machine; the local lock is not a distributed lock.
 
+### Build-user prerequisite
+
+Set `runner.build_user` and `runner.verification.scratch_dir` before running
+smoke. Loading validates the settings; start probes the identity before preparing
+a candidate, and the candidate service and each verification check again. The
+first upgrade to this version is manual: an older installed harness cannot test
+a candidate requiring these settings. See [upgrade steps](../UPGRADE.md).
+
+Follow [owner setup](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+for a Linux `useradd --system` account or hidden macOS `dscl` service user, shell
+`/usr/bin/false`, home `/var/empty`. The sudoers line is
+`<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env`. It excludes other users,
+root, direct shells and sudoedit, but env can run any build-user program: no
+sandbox. Run `chmod 700 ~` as the key user. Keep tools outside that home, readable
+and executable but not writable by the build user. Scratch must be build-owned,
+0700, outside key HOME, worktrees and agent homes, not under `/private/tmp`, with
+searchable parents. Linux authentication follows the merged
+[key-file setup (#271)](v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+
+Agent CLIs still run as the key user and can read keys. Their HOME is private
+`<state_dir>/agent-cli-home`; store sign-in files in `agent_home` when sign-in
+otherwise depends on real HOME. Before merge the owner checks Codex login status
+and a Claude version probe with HOME changed. Pool slots share a build user;
+`setsid` descendants survive group kill. After crashes reconcile and clean the
+recorded folder as the build user. Live Linux/macOS denial and timeout evidence
+remain separate owner checks.
+
 ## Claude Code agent
 
 Keep the base `runner/smoke.example.json` unchanged. In your private copy, set

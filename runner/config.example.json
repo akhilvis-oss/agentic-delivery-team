@@ -1,4 +1,5 @@
 {
+  "build_user": "<BUILD_USER>",
   "worktree": "<ABSOLUTE_FEATURE_WORKTREE>",
   "branch": "<FEATURE_BRANCH>",
   "state_dir": "<ABSOLUTE_PRIVATE_RUNNER_STATE_OUTSIDE_WORKTREE>",
@@ -58,6 +59,7 @@
     }
   },
   "verification": {
+    "scratch_dir": "<ABSOLUTE_BUILD_USER_SCRATCH_DIRECTORY>",
     "commands": [
       [
         "<ABSOLUTE_PYTHON_EXECUTABLE>",

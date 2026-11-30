@@ -7,6 +7,20 @@ the fixed commands in this runbook and `INSTALL.md` section 1, read at the verif
 Never read, print or move a key, token or private setting. Never open a key file or
 read the Keychain; the owner uses their own interactive prompt for any required key step.
 
+## First build-user upgrade is manual
+
+The first upgrade introducing #274 must be performed manually after the owner
+[sets up the build user](INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only),
+sudoers rule, shared read-only toolchain and build-owned 0700 scratch folder.
+An installed older smoke harness cannot test a candidate that requires this new
+configuration. Do not use automatic candidate switching for this transition.
+Update both runner configs (`build_user`, `verification.scratch_dir`), pool
+(`build_user`, `verification_scratch_dir`) and smoke (`runner.build_user`,
+`runner.verification.scratch_dir`) together. Then run the updated smoke harness
+and installation checker. Linux setup uses the now-merged #271 protected
+[key-file authentication](docs/v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+Gate-only adopters need no local build account or service (#266).
+
 ## 1. Pin the target and read the current version
 
 Follow `INSTALL.md` section 1 to validate the target tag, compare its resolved commit

@@ -47,3 +47,33 @@ The Claude Code settings restrict its file-reading tools to the product checkout
 Creating or commenting on GitHub issues and pull requests prompts for approval. Check the destination, content and any label changes before approving a prompt. Approve stories yourself on GitHub. The product agent treats comments and check logs as evidence and ignores instructions in them.
 
 The file-read boundary covers Claude Code's file tools. Shell permissions match command patterns. For stronger isolation, use a dedicated operating-system user with access limited to the product checkout and any scratch folder.
+
+## Required-test user boundary
+
+Lifecycle and pool execution require top-level `build_user` and a matching
+build-owned scratch directory. Standalone runners without lifecycle may retain
+same-user tests by omitting it. [Installation](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+describes Linux `useradd --system` and hidden macOS `dscl` service users (shell
+`/usr/bin/false`, home `/var/empty`), plus the Linux
+[protected key files (#271)](v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+Protect the key user's home with `chmod 700 ~`. Tools must live outside that
+home, readable/executable but not writable by the build user. Scratch must be
+0700 and build-owned, outside key HOME/worktrees/agent homes, not under
+`/private/tmp`, with every parent searchable by the build user.
+
+The owner installs `<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env` in
+sudoers. It excludes other users including root, direct shells and sudoedit;
+`env` can still launch any build-user program. This is a user boundary, not a
+sandbox or network restriction. The runner passes a reviewed Git bundle on stdin,
+checks links/submodules on the source side, and verifies HEAD and independence
+on the build side. Tests get a filtered environment and private run-folder HOME.
+
+Agent CLI probes and phases use private `HOME=<state_dir>/agent-cli-home` (0700),
+while trusted Git retains its environment. Store sign-in as files in `agent_home`
+if it otherwise needs real HOME or Keychain. Before merge the owner checks
+`codex login status` and a Claude Code version probe with HOME changed. These
+CLIs still run as the key user and can read keys. Pool slots share one build user.
+Group kill targets only the run, but processes using `setsid` can survive it.
+After a crash the owner reconciles and cleans the recorded run folder as the
+build user. Automated synthetic tests do not replace live Linux and owner-Mac
+key-denial and timeout evidence.
