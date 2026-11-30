@@ -1,17 +1,23 @@
 # Contributing
 
-Thanks for your interest. This kit is young and changes quickly; small, focused contributions are easiest to review.
+Thanks for your interest. This kit is early and maintained by one person. Small,
+focused contributions are easiest to review. Read the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
-- **Open an issue first** for anything beyond a small fix, so we can agree the approach before you build it.
-- Read [`AGENTS.md`](AGENTS.md). It's written for AI agents but applies to everyone: boundaries, review categories, must-ask items and the merge policy.
 
-## How issues are labelled
-This repository runs its own task lifecycle. Every issue carries one `status:` label; a new or edited issue without one is labelled `status:draft` automatically. That's expected: it means not yet approved for work. Only the owner approves work.
+- Use the [bug or question form](https://github.com/akhilvis-oss/agentic-delivery-team/issues/new/choose)
+  to discuss a problem or proposal before building anything beyond a small fix.
+- Read [AGENTS.md](AGENTS.md) for the repository boundaries, review categories
+  and merge policy. They apply to human and agent contributions.
+- The lifecycle guard leaves bug reports and questions alone if they have never
+  had a `status:` label. An issue with status-label history is a story, and
+  only the owner approves work on it.
 
 ## Making a change
-1. Fork the repository and work on a branch.
-2. Keep the change to one coherent purpose. Don't mix control-critical changes (workflows, the review gate, `AGENTS.md`) with other work.
+
+1. Fork the repository and work on a branch. Keep the change to one purpose.
+2. Add tests for behaviour changes and failure cases. Keep the change generic
+   and remove private paths, account names, tokens and project data.
 3. Run the local checks:
    ```sh
    python -m pip install -r requirements-dev.txt
@@ -19,15 +25,24 @@ This repository runs its own task lifecycle. Every issue carries one `status:` l
    python -m ruff check .
    python -m pytest -q -p no:cacheprovider -n auto
    ```
-   The serial command, `python -m pytest -q -p no:cacheprovider` (without `-n auto`), still works.
-4. Open a pull request using the template. Declare the review category your changed files require (the `review-gate` check will tell you if it's too low), copy the issue's acceptance criteria verbatim, and report test results exactly as run.
-5. Hand-built PRs use `Refs #N`, rather than closing keywords such as `Closes #N`. After merging, the configured owner finishes the story by adding `status:merged`; wait for the guard's finish record and issue closure. Runner-managed task PRs keep their closing keyword. Close any open runner PR before finishing by hand.
+   The serial command also works without `-n auto`.
+4. Open a pull request using the template. Declare the review tier your files
+   require, copy any acceptance criteria verbatim and report what you tested.
 
-## What we look for
-- Generic code: anything specific to one project becomes configuration with a documented example.
-- Tests for every behaviour change, including failure cases for the runner and gate.
-- Plain, short documentation written for someone new to the kit.
-- No private content: personal paths, account names, tokens or project data.
+The maintainer reviews outside pull requests and records the Checker review.
+The maintainer may rebuild the contribution as an agent story and credit you
+for the original work.
+
+## Maintainer notes
+
+For a hand-built story PR, use `Refs #N`. The configured owner closes the
+story by adding `status:merged` after the PR is merged. Wait for the finish
+record and issue closure. Runner-managed PRs keep their closing keyword.
+Close an open runner PR before finishing the story by hand.
 
 ## Licence
-By contributing, you agree that your contributions are licensed under the [MIT licence](LICENSE).
+
+Contributions are offered under the [MIT licence](LICENSE). Contributions to
+template files listed as `adopter` or `settings` in
+[`release-files.json`](release-files.json) are also offered under
+[MIT No Attribution (MIT-0)](LICENSE-templates).

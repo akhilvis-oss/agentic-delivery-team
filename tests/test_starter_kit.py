@@ -7,7 +7,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "starter-kit"
-MARKDOWN = sorted(KIT.rglob("*.md")) + [ROOT / "CHANGELOG.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md"]
+MARKDOWN = sorted(KIT.rglob("*.md")) + [
+    ROOT / "CHANGELOG.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md", ROOT / "README.md",
+]
 
 
 @pytest.mark.parametrize("path", MARKDOWN, ids=lambda p: str(p.relative_to(ROOT)))
@@ -364,3 +366,12 @@ def test_install_and_carried_docs_use_plain_words():
                               if e['kind'] in {'framework', 'adopter'} and e['destination'].endswith('.md')}
     for path in sorted(paths):
         assert not _unexplained_install_terms((ROOT / path).read_text()), path
+
+
+def test_readme_support_policy_and_links():
+    text = (ROOT / "README.md").read_text()
+    assert "Only the latest release is supported. Install it, or upgrade to it, before reporting a problem." in text
+    assert "(https://github.com/akhilvis-oss/agentic-delivery-team/releases/latest)" in text
+    assert "(https://github.com/akhilvis-oss/agentic-delivery-team/issues/new/choose)" in text
+    targets = set(re.findall(r"\]\(([^)]+)\)", text))
+    assert {"INSTALL.md", "UPGRADE.md", "SECURITY.md", "docs/security-model.md"} <= targets

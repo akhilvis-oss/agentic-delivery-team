@@ -530,7 +530,7 @@ that the latest saved work is used.
 
 With an open PR, re-approval or restart stops with `pr_open_reapproval` (Needs your
 decision). Close the PR and re-approve to rebuild, or merge it and add
-`status:merged` to finish (#184). The old delivery loop ends permanently without
+`status:merged` to finish. The old delivery loop ends permanently without
 another notice; the PR and auto-merge setting stay as they are. A merge may first
 produce a public "blocked → merged was rejected" comment and one failing lifecycle
 check; adding `status:merged` finishes the story. Auto-merge may still merge it
@@ -539,8 +539,8 @@ by itself.
 
 ## Waiting on agent sign-in or usage limits
 
-Set `system_retry_minutes` in the private lifecycle config (also supported by the
-combined example config). It defaults to `[5, 20, 60]`; `[]` disables automatic
+Set `system_retry_minutes` in the private lifecycle config, or in a single config
+without `policy_file`. It defaults to `[5, 20, 60]`; `[]` disables automatic
 retries. Configure zero to five integer delays from 1 to 1,440 minutes. The attempt
 count spans both codes and every phase in one job. Each delay starts when that
 failure is saved, using the service poll clock. The first poll at or after the saved

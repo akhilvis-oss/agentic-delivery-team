@@ -7,6 +7,7 @@ All notable changes, newest first. Versions follow semantic versioning; while th
 - **Manual first upgrade:** after owner build-user setup, migrate runner, pool and smoke settings together. The installed older smoke harness cannot test a candidate requiring them. See `UPGRADE.md`; Linux authentication uses #271's protected key files. Live Linux/macOS isolation and changed-HOME CLI probes remain owner evidence before merge.
 - **Owner review for runner and digest code:** this repository now classifies `runner/*` and `digest/*` as control-critical while retaining their domain-critical patterns and failure-mode evidence (#269).
 - **Adopter migration:** add `lifecycle/*` to the control-critical patterns in your own `.github/review-gate.json`. The lifecycle guard runs this code with issue-write access; the adopter template now includes this pattern (#269).
+- **Adopter migration:** remove `/system_retry_minutes` from `.github/task-lifecycle.json`. It is a private setting; the v0.6.0 entry said to add it to the public policy, which stops a split install's service. For a non-default schedule, set it in the private lifecycle config (#284).
 
 ## v0.6.0 (2026-11-27): Approve and walk away, installed by your own agent
 - **Install and upgrade by your own coding agent:**

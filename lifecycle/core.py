@@ -69,6 +69,10 @@ class Unavailable(RuntimeError):
     pass
 
 
+class PermissionRefused(Unavailable):
+    """GitHub refused a read with HTTP 403."""
+
+
 class TransitionRejected(ValueError):
     """A policy rejection, distinct from malformed data or programming errors."""
 
@@ -339,6 +343,19 @@ def is_report(cfg, issue):
     )
 
 
+def is_support_issue(issue, events):
+    """Skip bug reports and questions that have never entered the lifecycle."""
+    labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
+    # The current label can appear before its event reaches the history API.
+    if not labels & {"bug", "question"} or any(label.startswith("status:") for label in labels):
+        return False
+    return not any(
+        event.get("event") in {"labeled", "unlabeled"}
+        and (event.get("label") or {}).get("name", "").startswith("status:")
+        for event in events
+    )
+
+
 def status_labels(issue):
     names = [x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])]
     return sorted(x for x in names if x.startswith("status:"))
@@ -570,7 +587,7 @@ STOP_REASONS = {
     "continuation_conflict": "Saved work conflicts with the target branch. Owner: arrange conflict resolution before re-approving, or add Restart: fresh under Owner decisions and re-approve.",
     "continuation_limit": "This story has reached its two-continuation limit without new information. Owner: add the missing information under Owner decisions and re-approve, restart fresh (add Restart: fresh under Owner decisions and re-approve), or split the story.",
     "owner_withdrew": "The owner withdrew this story. Owner: re-approve to start it again.",
-    "pr_open_reapproval": "This story has an open PR. Owner: close the PR and re-approve to rebuild, or merge it and add `status:merged` to finish (#184).",
+    "pr_open_reapproval": "This story has an open PR. Owner: close the PR and re-approve to rebuild, or merge it and add `status:merged` to finish.",
     "continuation_not_applied": "The continued commit is missing from the built head. Owner: reconcile the history before re-approving.",
     "owner_question": 'The builder needs your decision. Owner: add the answer to the story under "Owner decisions", then re-approve.',
     "question_withheld": 'The builder asked a question containing potentially private content, so it could not be published. Owner: write "Please ask a public-safe question" under "Owner decisions", then re-approve.',
@@ -1214,6 +1231,8 @@ class GitHub:
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 self.invalidate_app_token()
+            if method == "GET" and exc.code == 403:
+                raise PermissionRefused("GitHub refused a read") from None
             if method != "GET" and exc.code >= 500:
                 raise Uncertain("GitHub write outcome unknown") from None
             raise Unavailable("GitHub request rejected") from None
@@ -1279,6 +1298,30 @@ class GitHub:
             f"/issues/{number}/assignees",
             {"assignees": [self.cfg["actors"]["owner"]]},
         )
+
+
+class _LazyProductReads:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.client = None
+
+    def resolve(self):
+        if self.client is None:
+            self.client = GitHub(self.cfg, "product")
+        return self.client
+
+    def request(self, method, path):
+        if method != "GET":
+            raise ValueError("Product read client only permits GET")
+        return self.resolve().request("GET", path)
+
+    def pages(self, path):
+        return self.resolve().pages(path)
+
+
+def pull_request_client(cfg, fallback=None):
+    """Use existing Product App access, or retain the caller's token-mode client."""
+    return _LazyProductReads(cfg) if "product" in cfg.get("app_auth", {}) else fallback
 
 
 def set_status(client, number, target, *, rejected_approval=False):
@@ -1434,7 +1477,7 @@ def reject_transition(cfg, client, path, entry):
     raise TransitionRejected(message)
 
 
-def flush(cfg, client):
+def flush(cfg, client, *, pr_client=None):
     bind_state(cfg)
     folder = private(Path(cfg["state_dir"]) / "outbox")
     with lock(Path(cfg["state_dir"]) / "outbox.lock") as acquired:
@@ -1470,6 +1513,7 @@ def flush(cfg, client):
                 raise IntegrityError("Wrong outbox repository")
             rejecting = (entry["status"] == "conflict"
                          and entry.get("error") == "transition_not_allowed")
+            resolving_pr_client = False
             try:
                 remote_issue = client.issue(record["issue"])
                 # Verified owner-merge backfill is informational, not job recovery.
@@ -1609,7 +1653,13 @@ def flush(cfg, client):
                         reject_transition(cfg, client, path, entry)
                     if (not finishing and record["from"] == "needs-owner"
                             and record["to"] == "merged"):
-                        pr = client.request("GET", f"/pulls/{record['pr']}") if record["pr"] else None
+                        reader = pr_client if pr_client is not None and expected_role != "workflow" else client
+                        resolve = getattr(reader, "resolve", None)
+                        if record["pr"] and resolve is not None:
+                            resolving_pr_client = True
+                            reader = resolve()
+                            resolving_pr_client = False
+                        pr = reader.request("GET", f"/pulls/{record['pr']}") if record["pr"] else None
                         if (expected_role not in {"workflow", "runner"} or pr is None
                                 or not owner_merge_verified(cfg, record["issue"], remote, pr)
                                 or record["commit"] != pr.get("merge_commit_sha")):
@@ -1664,6 +1714,8 @@ def flush(cfg, client):
                     continue
                 entry["status"] = "unsynced"
                 save(path, entry)
+                if resolving_pr_client:
+                    raise
                 if rejections:
                     raise TransitionRejected("; ".join(rejections)) from None
                 return
@@ -1845,7 +1897,7 @@ def job_records(cfg, job):
     ]
 
 
-def sync_job(config_path, job, client=None):
+def sync_job(config_path, job, client=None, *, pr_client=None):
     cfg = load_config(config_path)
     client = client or GitHub(cfg)
     binding = job["assignment"].get("lifecycle")
@@ -1876,7 +1928,7 @@ def sync_job(config_path, job, client=None):
                            smoke_reporting=job["integration"].get("smoke_reporting", False))
         queue(cfg, record, notice_context=context)
     try:
-        flush(cfg, client or GitHub(cfg))
+        flush(cfg, client, pr_client=pr_client)
         if not job.get("owner_withdrew") and any(
             f["severity"] in cfg["pushback"]["minor"]
             for r in job.get("review_history", [])
@@ -2330,12 +2382,14 @@ def label_rejected_story(cfg, client, number, rejected):
 
 def guard_issue(cfg, client, number, *, rejected_approval=None):
     events = client.events(number)
+    issue = client.issue(number)
+    if is_support_issue(issue, events):
+        return False
     canonical, event = canonical_state(cfg, events)
     if rejected_approval is not None and (
         canonical != "approved" or event is None or int(event["id"]) != rejected_approval
     ):
         return False
-    issue = client.issue(number)
     if is_report(cfg, issue):
         return False
     if finish_by_owner(cfg, client, number, events):
@@ -2700,11 +2754,14 @@ def main(argv=None):
             pr_event(cfg, client, event)
         else:
             number = event["issue"]["number"]
-            if finish_by_owner(cfg, client, number, client.events(number)):
+            events = client.events(number)
+            issue = client.issue(number)
+            if is_support_issue(issue, events):
+                return 0
+            if finish_by_owner(cfg, client, number, events):
                 return 0
             attest_approval(cfg, client, event)
             if event.get("action") == "edited" and core_body_changed(event):
-                issue = client.issue(event["issue"]["number"])
                 if state(issue) in {"approved", "dispatched"}:
                     record = public_record(
                         cfg,

@@ -39,7 +39,7 @@ See the [changelog](CHANGELOG.md).
 - **Runner-coordinated parallel lanes** ([#56](https://github.com/akhilvis-oss/agentic-delivery-team/issues/56)): two members build at once. The runner starts and resumes agents, relays questions, assigns slots, and merges one PR at a time while main's CI is green.
 - **Speed:** fewer git processes per runner check, and a shared test repository.
 - **Later:** per-criterion review evidence, protected tests ([#80](https://github.com/akhilvis-oss/agentic-delivery-team/issues/80)), failed checks back to the builder ([#59](https://github.com/akhilvis-oss/agentic-delivery-team/issues/59)), and display-only status groups ([#180](https://github.com/akhilvis-oss/agentic-delivery-team/issues/180)).
-## v0.6: Set up and run without touching config
+## v0.7: Ready for outside adopters
 For owners who only talk to their product agent.
 - **Owner-tunable settings** ([#81](https://github.com/akhilvis-oss/agentic-delivery-team/issues/81)): inactivity-based time limits instead of a fixed timeout; behaviour settings in an owner-merged repository file the product agent can propose changes to; a story size field.
 - **Coding-agent identity** ([#31](https://github.com/akhilvis-oss/agentic-delivery-team/issues/31)): pull requests authored by a bot without workflow or merge rights, so GitHub itself enforces the merge policy.

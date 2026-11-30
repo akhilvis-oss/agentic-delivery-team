@@ -612,6 +612,25 @@ def test_source_symlinks_resolve_components_before_parent_traversal(setup, monke
         runner.source_tree_checks(cfg, 'a' * 40)
 
 
+@pytest.mark.parametrize('alias, escapes', [
+    (b'B/../x', True),       # B folds to link dir/b -> .., so ../x leaves the tree
+    (b'B/x', False),         # same case-variant alias, resolving inside the tree
+    (b'b/../x', True),       # exact spelling escapes the same way
+])
+def test_source_tree_combines_case_folding_with_escape_resolution(monkeypatch, alias, escapes):
+    # Synthetic Git metadata only: dir/b -> .. stays inside the tree on its own;
+    # dir/a reaches outside only if B is resolved case-insensitively as dir/b.
+    head = 'a' * 40
+    rows = b'120000 blob b\tdir/b\0' + b'120000 blob a\tdir/a\0'
+    targets = {'b': b'..', 'a': alias}
+    monkeypatch.setattr(runner, 'trusted_git', lambda cfg, op, *a: rows if op == 'ls-tree' else targets[a[-1]])
+    if escapes:
+        with pytest.raises(runner.Blocked, match='^Required-test copy contains an escaping symlink$'):
+            runner.source_tree_checks({}, head)
+    else:
+        assert runner.source_tree_checks({}, head) is None
+
+
 def test_source_symlink_alias_ignores_unreadable_build_user_scratch(setup, tmp_path, monkeypatch):
     import os
     from types import SimpleNamespace

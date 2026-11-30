@@ -2032,7 +2032,7 @@ def test_legacy_owner_merge_write_recovery_reuses_cached_candidate(tmp_path, mon
             scans.append(path)
         return pages(path)
 
-    def unavailable(*args):
+    def unavailable(*args, pr_client=None):
         raise core.Unavailable("synthetic write outage")
 
     monkeypatch.setattr(client, "pages", listed)

@@ -127,7 +127,8 @@ code from the adopter checkout to install or check the kit.
    sets aside content and placeholder validation until the feature is on. When enabling
    a feature, complete its setup and check it again. Keep private fields out of the
    public lifecycle policy: remove `state_dir`, `repository_root`, `worktree_root`,
-   `runner_config`, `primary_runner_config`, `token_env` and `product_token_env`
+   `runner_config`, `primary_runner_config`, `token_env`, `product_token_env`,
+   `app_auth`, `upgrade` and `system_retry_minutes`
    from that file. Keep App IDs, key references, private paths and credentials in private
    configuration.
 
