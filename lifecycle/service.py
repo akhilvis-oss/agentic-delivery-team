@@ -1034,7 +1034,8 @@ class StoryQueue:
         by_job = {job["id"]: job for job in local}
         claims = [core.read(p) for p in self.claims_dir.glob("*.json")]
         stopped_claims = {c["job"] for c in claims
-                          if c["stage"] == "finished" and c.get("error") == "unexpected_error"}
+                          if c["stage"] == "finished"
+                          and c.get("error") in {"unexpected_error", "workflow_record_conflict"}}
         candidates = set()
 
         def holding(job):

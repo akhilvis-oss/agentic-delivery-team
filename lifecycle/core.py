@@ -1136,7 +1136,17 @@ class WorkflowRecords:
         client = self.client
         if client.role not in {"workflow", "product"}:
             client = self.product if self.product is not None else product_read_client(self.cfg, client)
-        row = client.request("GET", f"/actions/runs/{identity}/attempts/{attempt}")
+        endpoint = f"/actions/runs/{identity}/attempts/{attempt}"
+        try:
+            row = client.request("GET", endpoint)
+        except Unavailable as exc:
+            response = exc.__context__
+            url = f"https://api.github.com/repos/{self.cfg['repository']}{endpoint}"
+            # An absent attempt provides no evidence. A 404 from client setup
+            # or another endpoint still makes this poll's evidence unavailable.
+            if isinstance(response, urllib.error.HTTPError) and response.code == 404 and response.url == url:
+                return None
+            raise
         if not isinstance(row, dict):
             raise Unavailable("Workflow attempt metadata is unavailable")
         repository = row.get("repository")

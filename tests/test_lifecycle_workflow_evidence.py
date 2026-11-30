@@ -1,12 +1,16 @@
 """Decision policy tests against inert API metadata and repository fixtures."""
 
+import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
+import urllib.error
 
 import pytest
 
 from lifecycle import core, service
-from test_lifecycle import Hub, WHEN, policy, pr_fixture
+from test_lifecycle import Hub, WHEN, configured_service, policy, pr_fixture
+from test_story_queue import add, claims, started
 
 
 @pytest.mark.parametrize("field, mismatch", [
@@ -204,3 +208,102 @@ def test_restoration_notice_requires_same_workflow_checker(tmp_path):
     row.update(status="completed", path=core.LIFECYCLE_WORKFLOW)
     assert core.restoration_noticed(cfg, comments, 1, event, "needs-owner", verifier=verifier)
     assert core.decision_records(cfg, client, issue, comments) == []
+
+
+def test_missing_workflow_attempt_skips_only_its_story_and_retries_on_next_poll(tmp_path, monkeypatch):
+    github = core.GitHub  # configured_service stubs only the normal writer.
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    add(hub, 2)
+    missing, sibling = hub.workflow_attempts
+    requested = []
+    available = False
+    product = github(cfg, "product", token="synthetic")
+    product.identity_verified = True
+
+    def open_attempt(request, timeout):
+        parts = request.full_url.split("/")
+        run = int(parts[-3]), int(parts[-1])
+        requested.append(run)
+        if run == missing and not available:
+            raise urllib.error.HTTPError(request.full_url, 404, "fixture missing", {}, None)
+        return io.BytesIO(json.dumps(hub.workflow_attempts[run]).encode())
+
+    product.opener = SimpleNamespace(open=open_attempt)
+    runner = hub.client()
+    service.poll(cfg, runner, run_jobs=False, clock=lambda: 100, pr_client=product)
+    assert core.state(hub.issues[1]) == "approved"
+    assert started(cfg) == [2]
+    assert {claim["issue"] for claim in claims(cfg)} == {2}
+    assert requested == [missing, sibling]
+    assert len(list((Path(cfg["state_dir"]) / "workflow-attempts").glob("*.json"))) == 1
+
+    # A later authoritative success can prove the earlier record. No 404 cache
+    # masks it, and the already dispatched sibling still holds the slot.
+    available = True
+    service.poll(cfg, runner, run_jobs=False, clock=lambda: 200, full_list=True, pr_client=product)
+    assert requested == [missing, sibling, missing]
+    assert started(cfg) == [2]
+    assert next(claim["waiting"] for claim in claims(cfg) if claim["issue"] == 1) == {"story": 2}
+
+
+@pytest.mark.parametrize("code,identity_read,failure", [
+    (401, False, core.Unavailable),
+    (403, False, core.PermissionRefused),
+    (503, False, core.Unavailable),
+    (404, True, core.Unavailable),
+])
+def test_other_workflow_http_failures_keep_fail_closed_signal(tmp_path, code, identity_read, failure):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue()
+    hub.approve()
+    reader = core.GitHub(cfg, "product", token="synthetic")
+    reader.identity_verified = not identity_read
+
+    def refuse(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, code, "fixture unavailable", {}, None)
+
+    reader.opener = SimpleNamespace(open=refuse)
+    with pytest.raises(failure) as caught:
+        core.decision_records(cfg, hub.client(), issue, pr_client=reader)
+    assert type(caught.value) is failure
+    if code == 401:
+        assert reader.identity_verified is False
+
+
+@pytest.mark.parametrize("open_pr", [False, True])
+def test_conflict_retires_enqueued_job_and_releases_only_a_slot_without_open_pr(tmp_path, monkeypatch, open_pr):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    client = hub.client()
+    service.poll(cfg, client, run_jobs=False, clock=lambda: 100)
+    original, = claims(cfg)
+    job_path, = (Path(cfg["state_dir"]) / "jobs").glob("*/runner-state/tasks/*.json")
+    if open_pr:
+        job = runner.read(job_path)
+        job["integration"] = {"pr": 77, "stage": "owner"}
+        runner.save(job_path, job)
+        hub.prs[77] = {"number": 77, "state": "open", "merged": False}
+    original_job = job_path.read_bytes()
+    disagreement = core.public_record(cfg, 1, "approval", 0, "approved", event=original["event"],
+                                      kind="approval", approved_by=cfg["actors"]["owner"],
+                                      scope_sha256="b" * 64, run=hub.bound_workflow())
+    disagreement.update({"from": "approved", "actor": cfg["actors"]["workflow"]})
+    hub.comments_by_issue[1].append({"user": {"login": disagreement["actor"]},
+                                    "body": core.record_body(disagreement),
+                                    "created_at": WHEN, "updated_at": WHEN})
+    add(hub, 2)
+    launches = []
+    monkeypatch.setattr(runner, "run_once", lambda config, **_: launches.append(config["branch"]))
+    service.poll(cfg, client, clock=lambda: 200)
+    retired = next(claim for claim in claims(cfg) if claim["issue"] == 1)
+    assert retired["stage"] == "finished" and retired["error"] == "workflow_record_conflict"
+    assert core.state(hub.issues[1]) == "blocked"
+    assert job_path.read_bytes() == original_job
+    assert original["branch"] not in launches
+    if open_pr:
+        assert started(cfg) == [1]
+        assert next(claim["waiting"] for claim in claims(cfg) if claim["issue"] == 2) == {"story": 1}
+        hub.prs[77]["state"] = "closed"
+        service.poll(cfg, client, clock=lambda: 300, full_list=True)
+    assert started(cfg) == [1, 2]
+    assert original["branch"] not in launches
