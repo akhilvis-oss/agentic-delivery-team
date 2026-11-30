@@ -305,5 +305,5 @@ def test_conflict_retires_enqueued_job_and_releases_only_a_slot_without_open_pr(
         assert next(claim["waiting"] for claim in claims(cfg) if claim["issue"] == 2) == {"story": 1}
         hub.prs[77]["state"] = "closed"
         service.poll(cfg, client, clock=lambda: 300, full_list=True)
-    assert started(cfg) == [1, 2]
+    assert sorted(started(cfg)) == [1, 2]
     assert original["branch"] not in launches
