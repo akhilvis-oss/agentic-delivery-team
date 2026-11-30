@@ -1,0 +1,13 @@
+[Unit]
+Description=Agentic lifecycle watchdog timer
+
+[Timer]
+OnActiveSec=1s
+OnUnitActiveSec=60
+AccuracySec=1s
+WakeSystem=false
+Persistent=false
+Unit=__UNIT_PREFIX__-watchdog.service
+
+[Install]
+WantedBy=timers.target

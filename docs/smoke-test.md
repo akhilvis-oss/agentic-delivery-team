@@ -154,9 +154,13 @@ Checks and Actions read, Issues write, and Commit statuses write. Discovery and
 service-result comments use a separate repository-scoped Product token; status
 writes retain the existing status-only token. No workflow permissions change.
 
-Copy `templates/lifecycle-smoke.plist.example` into a private launchd definition,
-replace its placeholders, and load it once after owner review. It runs every
-300 seconds and at load and exits after at most one candidate. The service's separate opt-in upgrade check consumes successful main results. Keep the watcher on a fixed approved install, updated by the owner by hand; do not point this job at candidate code.
+On macOS, copy `templates/lifecycle-smoke.plist.example` into a private launchd
+definition, replace its placeholders and load it after owner review. On Linux and
+WSL2 follow the [systemd user unit setup](../INSTALL.md#linux-user-units) for the
+optional smoke service and timer. The timer first runs on activation, then on its
+300-second schedule. Each invocation handles at most one candidate. Keep the
+watcher on a fixed approved install, updated by the owner. The service's separate
+opt-in upgrade check consumes successful main results.
 
 Each invocation considers the current main commit first, then open PR heads in
 PR-number order. Only owner- or framework-runner-authored PRs whose head and base

@@ -343,6 +343,42 @@
       "owner_action": "Owner configures this optional component outside the repository when enabling its feature."
     },
     {
+      "source": "templates/lifecycle-serve-upgrade.service.example",
+      "destination": "templates/lifecycle-serve-upgrade.service.example",
+      "kind": "private",
+      "owner_action": "Owner renders and installs this Linux user unit outside the repository when enabling its feature."
+    },
+    {
+      "source": "templates/lifecycle-serve.service.example",
+      "destination": "templates/lifecycle-serve.service.example",
+      "kind": "private",
+      "owner_action": "Owner renders and installs this Linux user unit outside the repository when enabling its feature."
+    },
+    {
+      "source": "templates/lifecycle-smoke.service.example",
+      "destination": "templates/lifecycle-smoke.service.example",
+      "kind": "private",
+      "owner_action": "Owner renders and installs this Linux user unit outside the repository when enabling its feature."
+    },
+    {
+      "source": "templates/lifecycle-smoke.timer.example",
+      "destination": "templates/lifecycle-smoke.timer.example",
+      "kind": "private",
+      "owner_action": "Owner renders and installs this Linux user unit outside the repository when enabling its feature."
+    },
+    {
+      "source": "templates/lifecycle-watchdog.service.example",
+      "destination": "templates/lifecycle-watchdog.service.example",
+      "kind": "private",
+      "owner_action": "Owner renders and installs this Linux user unit outside the repository when enabling its feature."
+    },
+    {
+      "source": "templates/lifecycle-watchdog.timer.example",
+      "destination": "templates/lifecycle-watchdog.timer.example",
+      "kind": "private",
+      "owner_action": "Owner renders and installs this Linux user unit outside the repository when enabling its feature."
+    },
+    {
       "source": "templates/standup.example.json",
       "destination": "templates/standup.example.json",
       "kind": "private",
