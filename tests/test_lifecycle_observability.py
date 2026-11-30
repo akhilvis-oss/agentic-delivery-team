@@ -314,7 +314,7 @@ def test_coordinator_lifetime_lock_released_after_crash(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "GitHub", lambda *args: object())
     calls = []
 
-    def loop(config, client, action):
+    def loop(config, client, action, *, pr_client=None):
         assert service.serving(Path(config["state_dir"]))
         with pytest.raises(core.Unavailable, match="already running"):
             service.main(["--config", cfg["config_path"], "serve"])

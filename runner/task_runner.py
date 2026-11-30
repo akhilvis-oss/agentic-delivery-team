@@ -226,8 +226,10 @@ def load_profile(path):
     return profile
 
 
-def load_config(path):
+def load_config(path, *, lifecycle_sync_job=None):
     config = read(path)
+    # Only the service's explicit runtime handoff can supply this callback.
+    config.pop("_lifecycle_sync_job", None)
     for key in ("worktree", "state_dir", "agent_home", "profile",
                 "branch", "worker_model", "reviewer_model"):
         if not isinstance(config.get(key), str) or not config[key].strip() or "<" in config[key]:
@@ -275,6 +277,8 @@ def load_config(path):
         lifecycle_api().load_config(config["lifecycle_config"])
     verification_options(config)
     integration_api().options(config)
+    if lifecycle_sync_job is not None:
+        config["_lifecycle_sync_job"] = lifecycle_sync_job
     return config
 
 
@@ -1598,7 +1602,8 @@ def save_job(config, path, job):
             and not job.get("retry_phase_running")
             and (not job.get("stop_saving") or job.get("stop_ready"))):
         try:
-            lifecycle_api().sync_job(config["lifecycle_config"], job)
+            sync = config.get("_lifecycle_sync_job") or lifecycle_api().sync_job
+            sync(config["lifecycle_config"], job)
         except Exception:
             # Local receipts survive a transport/config failure; never replay a phase.
             job["lifecycle_unsynced"] = True

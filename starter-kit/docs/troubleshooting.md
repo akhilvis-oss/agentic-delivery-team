@@ -271,6 +271,9 @@ reconciliation; preserve the existing receipts and history when investigating.
 ### The bot can't get a token, or gets a permission error
 **Owner.** The App asks for a permission it wasn't given. Open the App's **Permissions & events**, add the permission named in the error, save, and then **accept the updated permissions** on the installation (GitHub sends an email or shows a banner).
 
+### `PermissionRefused`
+**Owner.** GitHub refused a read: a missing permission (for pull requests, the Product App's Pull requests read) or a secondary rate limit. If it persists after a few polls, check the permission.
+
 ### Keychain says "The specified item already exists"
 **Owner.** A key with that name is already stored. Add `-U` to the `security add-generic-password` command to replace it.
 
