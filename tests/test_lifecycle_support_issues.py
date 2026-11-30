@@ -14,7 +14,7 @@ FORMS = ROOT / ".github" / "ISSUE_TEMPLATE"
 
 
 @pytest.mark.parametrize("label", ["bug", "question"])
-@pytest.mark.parametrize("action", ["opened", "edited", "guard_issue"])
+@pytest.mark.parametrize("action", ["opened", "edited", "delayed_edit", "guard_issue"])
 def test_untracked_support_issues_have_no_guard_side_effects(tmp_path, monkeypatch, label, action):
     assert re.search(rf"^labels: \[{label}\]$", (FORMS / f"{label}.yml").read_text(), re.M)
     cfg = policy(tmp_path)
@@ -28,6 +28,10 @@ def test_untracked_support_issues_have_no_guard_side_effects(tmp_path, monkeypat
     else:
         event = {"repository": {"full_name": cfg["repository"]}, "action": action,
                  "issue": copy.deepcopy(issue), "changes": {"body": {"from": "old text"}}}
+        if action == "delayed_edit":
+            # The support label was added after this ordinary body edit.
+            event["action"] = "edited"
+            event["issue"]["labels"] = []
         path = tmp_path / "event.json"
         core.save(path, event)
         monkeypatch.setattr(core, "GitHub", lambda *args: client)
@@ -49,3 +53,31 @@ def test_support_label_cannot_bypass_existing_story_history(tmp_path, label):
     client = hub.client("workflow")
     assert core.guard_issue(cfg, client, 1)
     assert core.state(client.issue(1)) == "in-review"
+
+
+def test_first_status_label_is_handled_while_history_catches_up(tmp_path, monkeypatch):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue()
+    issue["labels"].append({"name": "bug"})
+    event = {
+        "repository": {"full_name": cfg["repository"]},
+        "action": "labeled",
+        "label": {"name": "status:approved"},
+        "sender": {"login": cfg["actors"]["owner"]},
+        "issue": copy.deepcopy(issue),
+    }
+    path = tmp_path / "event.json"
+    core.save(path, event)
+    client = hub.client("workflow")
+    eventual_history = client.events(1)
+    history = iter([[]])
+    monkeypatch.setattr(client, "events", lambda number: next(history, eventual_history))
+    monkeypatch.setattr(core, "GitHub", lambda *args: client)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+
+    assert core.main(["--config", cfg["config_path"], "guard-event", "--event", str(path)]) == 0
+
+    proof, = core.records(cfg, client.comments(1), 1)
+    assert proof["kind"] == "approval"
+    assert proof["event"] == eventual_history[0]["id"]

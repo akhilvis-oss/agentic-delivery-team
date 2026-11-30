@@ -342,7 +342,10 @@ def is_report(cfg, issue):
 def is_support_issue(issue, events):
     """Skip bug reports and questions that have never entered the lifecycle."""
     labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
-    return bool(labels & {"bug", "question"}) and not any(
+    # The current label can appear before its event reaches the history API.
+    if not labels & {"bug", "question"} or any(label.startswith("status:") for label in labels):
+        return False
+    return not any(
         event.get("event") in {"labeled", "unlabeled"}
         and (event.get("label") or {}).get("name", "").startswith("status:")
         for event in events
@@ -2713,13 +2716,13 @@ def main(argv=None):
         else:
             number = event["issue"]["number"]
             events = client.events(number)
-            if is_support_issue(event["issue"], events):
+            issue = client.issue(number)
+            if is_support_issue(issue, events):
                 return 0
             if finish_by_owner(cfg, client, number, events):
                 return 0
             attest_approval(cfg, client, event)
             if event.get("action") == "edited" and core_body_changed(event):
-                issue = client.issue(event["issue"]["number"])
                 if state(issue) in {"approved", "dispatched"}:
                     record = public_record(
                         cfg,
