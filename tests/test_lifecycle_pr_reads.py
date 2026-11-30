@@ -310,6 +310,107 @@ def test_indirect_product_setup_failure_defers_worker_without_launch(tmp_path, m
     assert core.read(pending)["status"] == "synced"
 
 
+@pytest.mark.parametrize("site", ["verification_entry", "verification_command", "published_commit"])
+def test_managed_sync_failure_stops_required_checks(tmp_path, monkeypatch, site):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    del hub.issues[1]
+    add(hub, 2)
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    claim, = claims(cfg)
+    config_path = Path(claim["config"])
+    runner_cfg = core.read(config_path)
+    runner_cfg["verification"] = {"commands": [["/usr/bin/true"]], "timeout_seconds": 3}
+    core.save(config_path, runner_cfg)
+    job_dir = Path(runner_cfg["state_dir"])
+    job_path = job_dir / "tasks" / (claim["job"] + ".json")
+    receipt_path = job_dir / "receipts" / job_path.name
+    pending = queue_owner_merge(cfg, hub)
+    hub.issue(3, "in-review")
+    earlier = core.public_record(cfg, 3, "earlier-work", 0, "needs-owner")
+    earlier["timestamp"] = "2026-01-01T00:00:00+00:00"
+    core.queue(cfg, earlier)
+    add(hub, 4)
+    cfg["app_auth"] = {"product": {}}
+    writer, product = hub.client(), hub.client("product")
+    issue = writer.issue
+    popen = runner.subprocess.Popen
+    missing = core.Unavailable("synthetic Product construction failure")
+    attempts, children, roles = [], [], []
+
+    class AttemptedCheck(BaseException):
+        pass
+
+    def execute(config, state, path, job, role):
+        roles.append(role)
+        assert role == "worker"
+        job.update(status="running_worker", updated_at=runner.now())
+        runner.save_job(config, path, job)
+        (Path(config["worktree"]) / "result.txt").write_text("fixture result\n")
+        return dict(status="ready_for_review", summary="Synthetic worker result",
+                    tests=[], limitations=[])
+
+    def intercept_spawn(args, *positional, **keywords):
+        if args and args[0] == "/usr/bin/true":
+            children.append(args[0])
+            raise AttemptedCheck
+        return popen(args, *positional, **keywords)
+
+    def setup_site(job):
+        if site == "published_commit":
+            return any(r["state"] == "committed" for r in job.get("runner_commits", []))
+        entries = job.get("verification_runs", [])
+        return entries and (site == "verification_entry" or entries[-1]["results"])
+
+    def issue_read(number):
+        if number == 3 and not attempts and not setup_site(core.read(job_path)):
+            raise core.Unavailable("earlier issue read failed")
+        return issue(number)
+
+    def construct(cfg, role="runner"):
+        if role == "runner":
+            return writer
+        attempts.append(core.read(job_path))
+        if len(attempts) == 1:
+            raise missing
+        return product
+
+    monkeypatch.setattr(runner, "execute", execute)
+    monkeypatch.setattr(runner.subprocess, "Popen", intercept_spawn)
+    monkeypatch.setattr(writer, "issue", issue_read)
+    monkeypatch.setattr(core, "GitHub", construct)
+    pr_client = core.pull_request_client(cfg)
+    with pytest.raises(core.Unavailable) as failure:
+        service.poll(cfg, writer, clock=lambda: 200, pr_client=pr_client)
+    assert failure.value is missing
+    assert len(attempts) == 1 and setup_site(attempts[0])
+    assert children == [] and roles == ["worker"]
+    assert core.state(hub.issues[4]) == "approved"
+    assert service.heartbeat(cfg) == 100
+    assert core.read(pending)["status"] == "unsynced"
+    before_job = core.read(job_path)
+    assert before_job["status"] == "running_worker" and "child_pid" not in before_job
+    assert before_job["runner_commits"][-1]["state"] == "committed"
+    head = before_job["head_commit"]
+    assert runner.git(runner_cfg, "rev-parse", "HEAD") == head
+    assert runner.git(runner_cfg, "status", "--porcelain") == ""
+    if site != "published_commit":
+        entry, = before_job["verification_runs"]
+        assert entry["status"] == "blocked" and entry["reason"] == "lifecycle_setup_unavailable"
+        assert entry["results"] == [] or entry["results"][0]["status"] == "blocked"
+        assert core.read(receipt_path)["verification_runs"] == [entry]
+    assert not list((job_dir / "verification").glob("check-*"))
+
+    # Observe recovery of the interrupted build alone after the outage clears.
+    hub.issues[4]["state"] = "closed"
+    service.poll(cfg, writer, clock=lambda: 300, pr_client=pr_client)
+    assert len(attempts) == 2 and core.read(pending)["status"] == "synced"
+    after_job = core.read(job_path)
+    assert after_job["status"] == "interrupted" and after_job["head_commit"] == head
+    if site != "published_commit":
+        assert after_job["verification_runs"] == [entry]
+    assert children == [] and roles == ["worker"]
+
+
 @pytest.mark.parametrize("runner_app", [False, True])
 def test_poll_without_product_app_keeps_ordinary_client(tmp_path, monkeypatch, runner_app):
     cfg, hub = pending_pr(tmp_path, monkeypatch)

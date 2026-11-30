@@ -124,6 +124,10 @@ class Cancelled(RuntimeError):
     pass
 
 
+class LifecycleSyncDeferred(BaseException):
+    """Unwind managed work without treating a lifecycle outage as a task failure."""
+
+
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
 
@@ -226,11 +230,11 @@ def load_profile(path):
     return profile
 
 
-def load_config(path, *, lifecycle_sync_job=None, lifecycle_phase_check=None):
+def load_config(path, *, lifecycle_sync_job=None, lifecycle_sync_check=None):
     config = read(path)
     # Only the service's explicit runtime handoff can supply these callbacks.
     config.pop("_lifecycle_sync_job", None)
-    config.pop("_lifecycle_phase_check", None)
+    config.pop("_lifecycle_sync_check", None)
     for key in ("worktree", "state_dir", "agent_home", "profile",
                 "branch", "worker_model", "reviewer_model"):
         if not isinstance(config.get(key), str) or not config[key].strip() or "<" in config[key]:
@@ -280,8 +284,8 @@ def load_config(path, *, lifecycle_sync_job=None, lifecycle_phase_check=None):
     integration_api().options(config)
     if lifecycle_sync_job is not None:
         config["_lifecycle_sync_job"] = lifecycle_sync_job
-    if lifecycle_phase_check is not None:
-        config["_lifecycle_phase_check"] = lifecycle_phase_check
+    if lifecycle_sync_check is not None:
+        config["_lifecycle_sync_check"] = lifecycle_sync_check
     return config
 
 
@@ -617,7 +621,13 @@ def runner_commit(config, job_path, job, expected_head, *, saved_at_stop=False):
                 raise CommitRefused("history_changed", selected) from exc
             job["head_commit"] = sha
             record["state"] = "committed"
-            save_job(config, job_path, job)
+            try:
+                save_job(config, job_path, job)
+            except LifecycleSyncDeferred:
+                # The ref already moved. Complete its matching index before
+                # the service handles the deferred transport failure.
+                os.replace(index_lock, git_dir / "index")
+                raise
             os.replace(index_lock, git_dir / "index")
             return sha
         finally:
@@ -1343,9 +1353,16 @@ def verify_required_tests(config, state, path, job):
     entry = {"head": head, "round": job["round"], "status": "running", "started_at": now(),
              "commands": options["commands"], "commands_sha256": digest(options["commands"]), "results": []}
     runs.append(entry)
-    save_job(config, path, job)
+    try:
+        save_job(config, path, job)
+    except LifecycleSyncDeferred:
+        entry.update(status="blocked", reason="lifecycle_setup_unavailable",
+                     finished_at=now(), source_unchanged=None)
+        save_job(config, path, job, sync_lifecycle=False)
+        raise
     original = None
     folder = None
+    deferred = False
     try:
         boundary = verification_boundary(config)
         original = verification_snapshot(boundary)
@@ -1397,6 +1414,12 @@ def verify_required_tests(config, state, path, job):
                           output_tail=raw[-8192:].decode(errors="replace"))
             save_job(config, path, job)
         entry["status"] = "passed" if all(r["status"] == "passed" for r in entry["results"]) else "failed"
+    except LifecycleSyncDeferred:
+        deferred = True
+        entry.update(status="blocked", reason="lifecycle_setup_unavailable")
+        if entry["results"] and entry["results"][-1]["status"] == "running":
+            entry["results"][-1].update(status="blocked", finished_at=now())
+        raise
     except Exception as exc:
         entry.update(status="blocked", reason=str(exc) if isinstance(exc, Blocked) else "required_test_execution_unavailable")
         raise Blocked("Required-test execution unavailable; inspect private receipt/logs") from exc
@@ -1416,7 +1439,7 @@ def verify_required_tests(config, state, path, job):
         entry["source_unchanged"] = unchanged if original is not None else None
         if not unchanged:
             entry.update(status="blocked", reason="reviewed_worktree_changed")
-        save_job(config, path, job)
+        save_job(config, path, job, sync_lifecycle=not deferred)
         if not unchanged:
             exc = Blocked("Reviewed worktree changed during required tests")
             exc.blocked_reason = block_reason("checks_worktree_changed")
@@ -1437,10 +1460,7 @@ def execute(config, state, job_path, job, role):
 
 
 def execute_phase(config, state, job_path, job, role):
-    phase_check = config.get("_lifecycle_phase_check")
-    if phase_check is not None:
-        phase_check()
-        previous = read(job_path)
+    previous = read(job_path) if config.get("_lifecycle_sync_check") is not None else None
     if config.get("pool_slot"):
         job.setdefault("phase_slots", []).append({"round": job["round"], "role": role,
                                                   "slot": config["pool_slot"], "head": git(config, "rev-parse", "HEAD")})
@@ -1466,18 +1486,16 @@ def execute_phase(config, state, job_path, job, role):
             handle.write("\nReport usage_units only when the provider reports usage in the configured owner units; otherwise null. "
                          "Never infer balances or read session files. Set rate_limited only for an explicit quota/rate-limit error.\n")
     job.update(status="running_" + role, updated_at=now())
-    save_job(config, job_path, job)
-    if phase_check is not None:
-        try:
-            phase_check()
-        except Exception:
-            # No child has run. Keep the previous durable assignment and
-            # remove our unused phase files so recovery can use this round.
-            job.clear()
-            job.update(previous)
-            save_job(config, job_path, job, sync_lifecycle=False)
-            shutil.rmtree(folder)
-            raise
+    try:
+        save_job(config, job_path, job)
+    except LifecycleSyncDeferred:
+        # No child has run. Keep the previous durable assignment and remove
+        # our unused phase files so recovery can use this round.
+        job.clear()
+        job.update(previous)
+        save_job(config, job_path, job, sync_lifecycle=False)
+        shutil.rmtree(folder)
+        raise
     proc = None
     try:
         with prompt_path.open("rb") as stdin:
@@ -1626,6 +1644,12 @@ def save_job(config, path, job, *, sync_lifecycle=True):
             # Local receipts survive a transport/config failure; never replay a phase.
             job["lifecycle_unsynced"] = True
         save(path, job)
+        sync_check = config.get("_lifecycle_sync_check")
+        if sync_check is not None:
+            try:
+                sync_check()
+            except Exception as exc:
+                raise LifecycleSyncDeferred from exc
 
 
 def publish_receipt(config, path, job, client=None):
@@ -2078,9 +2102,6 @@ def run_once(config, state=None, client=None, *, task_id=None):
             job.update(status="blocked", error=str(exc), updated_at=now(),
                        blocked_reason=getattr(exc, "blocked_reason", block_reason(prerequisite)))
         except Exception:
-            phase_check = config.get("_lifecycle_phase_check")
-            if phase_check is not None:
-                phase_check()
             job.update(status="failed", error="Execution or integrity check failed; inspect private logs",
                        updated_at=now())
         job.pop("retry_phase_running", None)

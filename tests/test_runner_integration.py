@@ -371,6 +371,31 @@ def advance(delivery):
     return job
 
 
+def test_product_setup_deferral_stops_delivery_at_persist(delivery):
+    config, path, job, client = delivery
+    setup_error = runner.lifecycle_api().Unavailable("synthetic Product setup failure")
+    synced = []
+
+    def sync(config_path, updated):
+        synced.append(updated["integration"]["options_sha256"])
+
+    def check():
+        if synced:
+            raise setup_error
+
+    config.update(_lifecycle_sync_job=sync, _lifecycle_sync_check=check)
+    with pytest.raises(BaseException) as aborted:
+        advance(delivery)
+
+    assert aborted.value.__cause__ is setup_error
+    assert len(synced) == 1
+    assert not client.writes and not client.pushed
+    saved = runner.read(path)
+    assert saved["status"] == job["status"] == "ready_for_integration"
+    assert saved["integration"]["stage"] == "new"
+    assert not saved["integration"].get("intent")
+
+
 def test_create_pr_and_checker_bound_to_exact_head(delivery):
     cfg, path, job, client = delivery
     advance(delivery)

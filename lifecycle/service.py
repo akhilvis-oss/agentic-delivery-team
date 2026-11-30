@@ -80,7 +80,19 @@ def load_job_config(runner, path, pr_client):
     if pr_client is None:
         return runner.load_config(path)
     return runner.load_config(path, lifecycle_sync_job=pr_client.sync_job,
-                              lifecycle_phase_check=pr_client.check)
+                              lifecycle_sync_check=pr_client.check)
+
+
+@contextlib.contextmanager
+def pr_setup_boundary(pr_client):
+    try:
+        yield
+    except BaseException as exc:
+        # Runner modules load separately. Only a deferral carrying this poll's
+        # exact setup error may be unwrapped here.
+        if pr_client is not None and pr_client.setup_error is not None and exc.__cause__ is pr_client.setup_error:
+            raise pr_client.setup_error from None
+        raise
 
 
 def runner_module():
@@ -1309,7 +1321,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
     root = core.private(cfg["state_dir"])
     claims_dir = core.private(root / "claims")
     core.private(cfg["worktree_root"])
-    with core.lock(root / "service.lock") as acquired:
+    with pr_setup_boundary(pr_client), core.lock(root / "service.lock") as acquired:
         if not acquired:
             return []
         try:
@@ -1739,8 +1751,6 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                                            "reason": claim["previous_stop_reason"]}
                                           if claim.get("continued_from") and not claim["primary"] else None),
                         )
-                        if pr_client is not None:
-                            pr_client.check()
                     else:
                         existing = runner.read(job_path)
                         if (
