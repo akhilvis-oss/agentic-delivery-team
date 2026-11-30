@@ -539,8 +539,8 @@ by itself.
 
 ## Waiting on agent sign-in or usage limits
 
-Set `system_retry_minutes` in the private lifecycle config (also supported by the
-combined example config). It defaults to `[5, 20, 60]`; `[]` disables automatic
+Set `system_retry_minutes` in the private lifecycle config, or in a single config
+without `policy_file`. It defaults to `[5, 20, 60]`; `[]` disables automatic
 retries. Configure zero to five integer delays from 1 to 1,440 minutes. The attempt
 count spans both codes and every phase in one job. Each delay starts when that
 failure is saved, using the service poll clock. The first poll at or after the saved
