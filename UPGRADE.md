@@ -107,6 +107,11 @@ credentials and paths out of repository files. No private key or config is read 
 this upgrade. Keep `LICENSE.agentic-delivery-team` and its MIT notice alongside the carried code;
 leave the project's own licence untouched.
 
+Remove `/system_retry_minutes` from the public `.github/task-lifecycle.json` if it
+is there; the v0.6.0 notes put it there by mistake. List it as an owner-only step in
+the PR: to keep a non-default schedule, the owner sets it in the private lifecycle
+config; otherwise the default `[5, 20, 60]` applies.
+
 ## 4. Open one PR and list owner-only steps
 
 Open one PR listing every added, changed and deleted file, all adopter migrations and
