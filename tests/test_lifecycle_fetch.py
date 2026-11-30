@@ -35,6 +35,8 @@ def transport(tmp_path, monkeypatch):
     command(remote, "checkout", "-b", "target")
     command(remote, "commit", "--allow-empty", "-qm", "remote advance")
     cfg["base_branch"] = "target"
+    for row in hub.workflow_attempts.values():
+        row["head_branch"] = "target"
     cfg["app_auth"] = {"runner": {"app_id": 1, "keychain_service": "fixture", "keychain_account": "fixture"}}
     monkeypatch.setattr(service, "fetch_target", FETCH)
     minted, network = [], []
@@ -98,6 +100,8 @@ def test_failed_fetch_waits_approved_and_recovers(tmp_path, monkeypatch, failure
     real_run, real_mint = subprocess.run, app_tokens.mint
     if failure == "missing_branch":
         cfg["base_branch"] = "missing"
+        for row in hub.workflow_attempts.values():
+            row["head_branch"] = "missing"
     elif failure == "transport":
         def fail(argv, **kwargs):
             if "https://github.com/example/project.git" in argv:
@@ -116,6 +120,8 @@ def test_failed_fetch_waits_approved_and_recovers(tmp_path, monkeypatch, failure
     assert "synthetic-private-output" not in str(claim)
     assert not list((Path(cfg["state_dir"]) / "outbox").glob("*.json"))
     cfg["base_branch"] = "target"
+    for row in hub.workflow_attempts.values():
+        row["head_branch"] = "target"
     monkeypatch.setattr(subprocess, "run", real_run)
     monkeypatch.setattr(app_tokens, "mint", real_mint)
     service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 200)
@@ -381,7 +387,7 @@ def test_cleanup_uses_fresh_target_or_verified_reviewed_merge_head(tmp_path, mon
     pr = owner_merge_fixture(cfg, hub) if mode == "squash_owner" else pr_fixture(cfg, hub)
     pr["base"]["ref"] = "target"
     pr["head"]["sha"] = head
-    pr.update(merged=mode != "unmerged", merge_commit_sha=merged)
+    pr.update(state="closed", merged=mode != "unmerged", merge_commit_sha=merged)
     review = core.public_record(
         cfg, 1, "cleanup-review", 1, "in-review", kind="review",
         outcome="ready_for_integration", commit=head if mode != "unreviewed" else "f" * 40)

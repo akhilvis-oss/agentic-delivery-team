@@ -1,6 +1,7 @@
 {
   "repository": "<OWNER>/<REPOSITORY>",
   "base_branch": "main",
+  "lifecycle_workflow": ".github/workflows/task-lifecycle.yml",
   "state_dir": "<ABSOLUTE_PRIVATE_LIFECYCLE_STATE>",
   "token_env": "RUNNER_GITHUB_TOKEN",
   "actors": {

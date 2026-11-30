@@ -67,6 +67,8 @@ class Hub:
         self.comments_by_issue = {}
         self.events_by_issue = {}
         self.prs = {}
+        self.workflow_attempts = {}
+        self.workflow_reads = []
         self.calls = []
         self.fail_read = False
         self.fail_write = None
@@ -138,6 +140,17 @@ class Hub:
         ] + [{"name": "status:" + target}]
         return item
 
+    def bound_workflow(self, *, identity=None):
+        run = {"id": identity or 100000 + len(self.workflow_attempts), "attempt": 1}
+        self.workflow_attempts[(run["id"], 1)] = {
+            "id": run["id"], "run_attempt": 1, "event": "issues", "status": "completed",
+            "repository": {"full_name": self.cfg["repository"]},
+            "path": self.cfg.get("lifecycle_workflow", core.LIFECYCLE_WORKFLOW),
+            "head_branch": self.cfg.get("base_branch", "main"),
+            "run_started_at": WHEN, "updated_at": WHEN,
+        }
+        return run
+
     def approve(self, number=1):
         event = self.events_by_issue[number][-1]
         record = core.public_record(
@@ -148,17 +161,14 @@ class Hub:
             "approved",
             event=event["id"],
             kind="approval",
+            run=self.bound_workflow(),
             approved_by=self.cfg["actors"]["owner"],
-            scope_sha256=hashlib.sha256(
-                self.issues[number]["body"].encode()
-            ).hexdigest(),
+            scope_sha256=hashlib.sha256(self.issues[number]["body"].encode()).hexdigest(),
         )
         record.update({"from": "approved", "actor": self.cfg["actors"]["workflow"]})
         self.comments_by_issue[number].append(
-            dict(
-                user={"login": self.cfg["actors"]["workflow"]},
-                body=core.record_body(record),
-            )
+            dict(user={"login": self.cfg["actors"]["workflow"]}, body=core.record_body(record),
+                 created_at=WHEN, updated_at=WHEN)
         )
         return event
 
@@ -166,6 +176,10 @@ class Hub:
 class Client:
     def __init__(self, hub, role):
         self.hub, self.cfg, self.role = hub, hub.cfg, role
+        if role == "runner":
+            self._workflow_product_read = Client(hub, "product")
+        if role == "workflow" and "_issues_workflow_run" not in self.cfg:
+            self.cfg["_issues_workflow_run"] = hub.bound_workflow()
 
     def issue(self, number):
         if self.hub.fail_read:
@@ -210,6 +224,9 @@ class Client:
             )
 
     def request(self, method, path, data=None):
+        if method == "GET" and (run := re.fullmatch(r"/actions/runs/(\d+)/attempts/(\d+)", path)):
+            self.hub.workflow_reads.append((self.role, path))
+            return copy.deepcopy(self.hub.workflow_attempts[tuple(map(int, run.groups()))])
         self.hub.calls.append((method, path, copy.deepcopy(data)))
         if method == "DELETE" and re.fullmatch(r"/issues/\d+/labels/status%3A(?:draft|approved)", path):
             if self.hub.fail_write:
@@ -239,6 +256,8 @@ class Client:
                 "id": 1000 + sum(len(c) for c in self.hub.comments_by_issue.values()),
                 "user": {"login": self.cfg["actors"][self.role]},
                 "body": data["body"],
+                "created_at": WHEN,
+                "updated_at": WHEN,
             }
             if self.hub.fail_write == "before":
                 raise core.Unavailable("rejected")

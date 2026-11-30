@@ -24,6 +24,7 @@ DECISION = {
 MERGE = {"owner_merge_required"}
 FIX = {
     "story_hidden_content",
+    "workflow_record_conflict",
     "runner_evidence_missing",
     "checks_worktree_changed",
     "commit_refused", "delivery_disabled", "delivery_configuration_invalid",
@@ -53,7 +54,7 @@ def test_every_stop_has_exactly_one_specified_kind():
     assert core.STOP_KINDS == EXPECTED
     assert Counter(core.STOP_KINDS.values()) == {
         "Needs your decision": 17, "Needs your merge": 1,
-        "Waiting on the system": 7, "Needs a fix": 86,
+        "Waiting on the system": 7, "Needs a fix": 87,
     }
 
 

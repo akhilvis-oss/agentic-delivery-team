@@ -137,7 +137,8 @@ def candidate_config(cfg, root):
                   "owner": owner, "workflow": "github-actions[bot]"},
                   identity_roles={runner: ["runner", "product"], owner: ["owner", "product"],
                                   "github-actions[bot]": ["workflow"]},
-                  app_auth={"runner": copy.deepcopy(cfg["app_auth"]["runner"])},
+                  app_auth={role: copy.deepcopy(cfg["app_auth"]["runner"])
+                            for role in ("runner", "product")},
                   poll_seconds=10,
                   trusted_gate_workflow=cfg.get("trusted_gate_workflow", ".github/workflows/pr-review-gate.yml"))
     policy.update({k: str(root / v) for k, v in {
