@@ -198,7 +198,10 @@ def test_previously_finished_story_gets_no_new_finish(tmp_path, prior):
     if prior == "label":
         hub.event(1, "merged", "workflow")
     else:
-        record = core.public_record(cfg, 1, "pr-1", 0, "merged", pr=1)
+        pr = pr_fixture(cfg, hub)
+        pr.update(state="closed", merged=True, merge_commit_sha="b" * 40)
+        hub.event(1, "pr-open", "workflow")
+        record = core.public_record(cfg, 1, "pr-7", 0, "merged", pr=7, commit=pr["merge_commit_sha"])
         record.update({"from": "pr-open", "actor": cfg["actors"]["workflow"]})
         hub.comments_by_issue[1].append(dict(user={"login": cfg["actors"]["workflow"]},
                                             body=core.record_body(record)))

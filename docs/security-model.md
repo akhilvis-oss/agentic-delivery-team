@@ -32,9 +32,11 @@ rejection, the story may stop again. Wait for the rejection to finish, then
 approve once more.
 
 No other workflow may post comments with the repository's `GITHUB_TOKEN`. The
-lifecycle uses that workflow identity to recognize approval and guard records.
-A second workflow using the same identity could publish records the lifecycle
-would trust.
+lifecycle verifies the run attempt and the GitHub comment creation time for
+workflow decisions. GitHub attributes the comment to the shared Actions
+identity. Keep comment writes exclusive to the lifecycle workflow because a
+run window does not independently identify a comment authoring workflow.
+The service and runner read pull request outcomes directly from GitHub.
 
 On a public repository, anything an agent can read can become public through
 code, comments, or evidence. Keep private data and credentials outside the

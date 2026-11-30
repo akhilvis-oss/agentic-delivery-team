@@ -166,12 +166,12 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False):
         if "delivery_resume_checked" not in claim:
             source, reason = delivery_candidate(
                 cfg, claim, claim["continuation_source"],
-                core.records(cfg, client.comments(claim["issue"]), claim["issue"]))
+                core.decision_records(cfg, client, client.issue(claim["issue"])))
             claim.update(delivery_resume_checked=True, delivery_source=source,
                          delivery_resume_fallback=reason)
             core.save(claims_dir / (claim["job"] + ".json"), claim)
         return prepare_continuation(cfg, claim)
-    history = core.records(cfg, client.comments(claim["issue"]), claim["issue"])
+    history = core.decision_records(cfg, client, client.issue(claim["issue"]))
     previous = [core.read(p) for p in claims_dir.glob("*.json")]
     previous = [c for c in previous if c["issue"] == claim["issue"]
                 and c["event"] < claim["event"]]
@@ -189,7 +189,7 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False):
     # Retire the previous delivery loop before either a restart or budget stop.
     for old in local:
         number = old.get("integration", {}).get("pr")
-        if number and client.request("GET", f"/pulls/{number}").get("state") == "open":
+        if number and core.pull_request_client(cfg, client).request("GET", f"/pulls/{number}").get("state") == "open":
             old["delivery_retired"] = True
             job_path = (Path(cfg["state_dir"]) / "jobs" / old["id"]
                         / "runner-state" / "tasks" / (old["id"] + ".json"))
@@ -541,29 +541,9 @@ def verified_merge_head(cfg, client, issue):
     """Return only a reviewed PR head bound to an authenticated merge record."""
     if client is None:
         return None
-    evidence = core.records(cfg, client.comments(issue["number"]), issue["number"])
-    merges = [r for r in evidence if r["kind"] == "transition" and r["to"] == "merged"
-              and r.get("pr") and any(core.has_role(cfg, r["actor"], role)
-                                      for role in ("runner", "workflow"))]
-    for record in reversed(merges):
-        pr = client.request("GET", f"/pulls/{record['pr']}")
-        if (pr.get("merged") is not True or record["commit"] != pr.get("merge_commit_sha")
-                or pr["base"]["ref"] != cfg.get("base_branch", "main")
-                or pr["head"].get("repo", {}).get("full_name") != cfg["repository"]
-                or pr.get("user", {}).get("login") not in set(cfg["actors"].values())
-                or issue["number"] not in {int(n) for n in re.findall(
-                    r"\bCloses\s+#([1-9]\d*)\b", pr.get("body") or "", re.I)}
-                or not any(r["kind"] == "transition" and r["to"] == "dispatched"
-                           and core.has_role(cfg, r["actor"], "runner") for r in evidence)
-                or not any(r["kind"] == "review" and r["outcome"] == "ready_for_integration"
-                           and r["commit"] == pr["head"]["sha"] for r in evidence)):
-            continue
-        if record["from"] == "needs-owner" and not core.owner_merge_verified(
-                cfg, issue["number"], evidence, pr):
-            continue
-        if core.permitted(cfg, record["from"], "merged", record["actor"]):
-            return pr["head"]["sha"]
-    return None
+    evidence = core.decision_records(cfg, client, issue)
+    return next((item["reviewed_head"] for item in reversed(evidence)
+                 if item["kind"] == "pr-observation"), None)
 
 
 def cleanup(cfg, claim, issue, events=(), *, client=None):
@@ -582,8 +562,8 @@ def cleanup(cfg, claim, issue, events=(), *, client=None):
             git(cfg, "update-ref", "--no-deref", "-d", ref)
             claim["removed_continuations"] = claim.get("removed_continuations", 0) + 1
 
-    finish = (next((r for r in core.records(cfg, client.comments(issue["number"]),
-                                           issue["number"]) if r["kind"] == "finish"), None)
+    finish = (next((r for r in core.decision_records(cfg, client, issue)
+                     if r["kind"] == "finish"), None)
               if client is not None else None)
     closed_before_finish = owner_closed and (finish is None or
         int(closing[-1]["id"]) < finish["event"])
@@ -677,7 +657,7 @@ def backfill_owner_merge(cfg, client, issue):
             return issue
     except ValueError:
         return issue
-    evidence = core.records(cfg, client.comments(issue["number"]), issue["number"])
+    evidence = core.decision_records(cfg, client, issue, observe_pr=False)
     stops = [r for r in evidence if r["to"] in {"blocked", "needs-owner", "needs-primary"}
              and r.get("reason")]
     if not stops or stops[-1]["reason"] != "owner_merge_required":
@@ -690,10 +670,11 @@ def backfill_owner_merge(cfg, client, issue):
     if current and cached.get("outcome") == "not_verifiable":
         return issue
     number = stop["pr"] or (cached.get("pr") if current else None)
-    candidates = ([{"number": number}] if number else client.pages("/pulls?state=closed"))
+    reader = core.pull_request_client(cfg, client)
+    candidates = ([{"number": number}] if number else reader.pages("/pulls?state=closed"))
     for candidate in candidates:
         # Fetch the authoritative merged flag and head, rather than list metadata.
-        pr = client.request("GET", f"/pulls/{candidate['number']}")
+        pr = reader.request("GET", f"/pulls/{candidate['number']}")
         if not core.owner_merge_verified(cfg, issue["number"], evidence, pr):
             continue
         # Retain the verified candidate before writes so interrupted or
@@ -900,7 +881,7 @@ class StoryQueue:
         entry = saved.get(field)
         if not entry or entry["generation"] != generation:
             value = (self.client.events(number) if field in {"events", "close_events"} else
-                     core.records(self.cfg, self.client.comments(number), number))
+                     core.decision_records(self.cfg, self.client, issue))
             entry = {"generation": generation, "value": value}
             saved[field] = entry
             core.save(self.path, self.facts)
@@ -966,7 +947,7 @@ class StoryQueue:
         if any(label.get("name") in {"status:merged", "status:accepted"}
                for label in issue.get("labels", [])):
             return True
-        history = self.fact(number, "records")
+        history = self.fact(number, "checked_records")
         if any(r["to"] == "merged" for r in history) or (history and history[-1]["to"] == "accepted"):
             return True
         if issue.get("state") != "closed":
@@ -1093,6 +1074,16 @@ def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
         yield
     except core.StatusLabelError:
         skipped.add(number)
+    except core.WorkflowRecordConflict as exc:
+        failed.add(number)
+        fresh = client.issue(exc.issue)
+        core.queue_workflow_conflict(cfg, client, fresh, exc.event)
+        for candidate in claims:
+            if candidate["issue"] == exc.issue and candidate["stage"] not in {"suspended", "finished"}:
+                candidate.update(stage="finished", error="workflow_record_conflict")
+                candidate.pop("waiting", None)
+                core.save(Path(cfg["state_dir"]) / "claims" / (candidate["job"] + ".json"), candidate)
+        flush_outbox(cfg, client)
     except Exception as exc:
         if isinstance(exc, core.Unavailable) or getattr(exc, "integrity_error", False):
             raise
@@ -1183,8 +1174,7 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None):
     # keep the retry story's save-or-discard rules.
     if withdraw_claim(cfg, client, claim_path, claim, fresh):
         return True
-    history = (core.records(cfg, client.comments(claim["issue"]), claim["issue"])
-               if history is None else history)
+    history = core.decision_records(cfg, client, fresh) if history is None else history
     dispatches = [r for r in history if r["to"] == "dispatched"]
     events = client.events(claim["issue"])
     _, latest = core.canonical_state(cfg, events)
@@ -1356,9 +1346,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     if action:
                         approval["event"] = action[0]
                     if action and not action[1]:
-                        proofs = core.records(
-                            cfg, client.comments(issue["number"]), issue["number"]
-                        )
+                        proofs = core.decision_records(cfg, client, issue)
                         proof = next(
                             (
                                 r
@@ -1383,7 +1371,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     continue
                 event, primary = action
                 if primary:
-                    history = core.records(cfg, client.comments(issue["number"]), issue["number"])
+                    history = core.decision_records(cfg, client, issue)
                     if not core.can_start(issue, history):
                         continue
                 job = f"issue-{issue['number']}-event-{event['id']}"
@@ -1447,7 +1435,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 if not finished:
                     issue = client.issue(claim["issue"])
                     observed["issue"] = issue
-                    evidence = core.records(cfg, client.comments(claim["issue"]), claim["issue"])
+                    evidence = core.decision_records(cfg, client, issue)
                     finished = not core.can_start(issue, evidence)
                 if cancel_waiting_claim(cfg, client, claim, fresh=issue,
                                         history=evidence if not finished else None):
@@ -1463,7 +1451,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 if claim["stage"] == "finished":
                     # Unexpected stops permanently end runner work, but still
                     # use the normal evidence-bound cleanup below.
-                    if (claim.get("error") != "unexpected_error"
+                    if (claim.get("error") not in {"unexpected_error", "workflow_record_conflict"}
                             and not finished and run_jobs and claim.get("config")):
                         completed_config = runner.load_config(claim["config"])
                         completed_job = runner.read(
@@ -1594,9 +1582,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     if withdraw_claim(cfg, client, path, claim, fresh):
                         continue
                 if claim["stage"] in {"dispatched", "enqueued"}:
-                    remote_records = core.records(
-                        cfg, client.comments(claim["issue"]), claim["issue"]
-                    )
+                    remote_records = core.decision_records(cfg, client, fresh)
                     dispatches = [r for r in remote_records if r["to"] == "dispatched"]
                     if cancel_waiting_claim(cfg, client, claim, fresh=fresh, history=remote_records):
                         continue

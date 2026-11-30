@@ -3,6 +3,7 @@
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
 ## Unreleased
+- **Upgrade the lifecycle guard and service together.** The guard binds decisions to an Actions workflow attempt. Re-approve any story approved between the two upgrades. A mismatched guard and service cannot admit a new approval (#265).
 - **Owner review for runner and digest code:** this repository now classifies `runner/*` and `digest/*` as control-critical while retaining their domain-critical patterns and failure-mode evidence (#269).
 - **Adopter migration:** add `lifecycle/*` to the control-critical patterns in your own `.github/review-gate.json`. The lifecycle guard runs this code with issue-write access; the adopter template now includes this pattern (#269).
 - **Adopter migration:** remove `/system_retry_minutes` from `.github/task-lifecycle.json`. It is a private setting; the v0.6.0 entry said to add it to the public policy, which stops a split install's service. For a non-default schedule, set it in the private lifecycle config (#284).

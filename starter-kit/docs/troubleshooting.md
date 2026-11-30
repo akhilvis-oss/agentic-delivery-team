@@ -325,6 +325,12 @@ authorizing a new task ID. Never reset the blocked job to queued or replay it.
 ### Too many emails from bots
 **Owner.** In GitHub **Settings → Notifications**, send notifications to a separate address, or filter on the mailing-list header for the repository. Everything that needs the owner also appears in the stand-up.
 
+### Conflicting workflow records stop a story
+**Needs a fix.** GitHub returned two verified lifecycle records that disagree about
+one decision. The operator should check the workflow attempt and the comment
+history. Keep comment writes with the lifecycle workflow, correct the cause,
+and have the owner approve a fresh event.
+
 ### A lifecycle stop needs an explanation
 Read the issue's stop comment. Builder summaries and open review findings are
 public quotes, checked for private content before posting; raw logs and receipts

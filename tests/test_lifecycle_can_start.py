@@ -6,18 +6,21 @@ from types import SimpleNamespace
 import pytest
 
 from lifecycle import core, service
-from test_lifecycle import Hub, policy
+from test_lifecycle import Hub, WHEN, policy
 
 
 def append_record(cfg, hub, target, *, job="old", commit=None, first=False):
     role = "workflow" if target == "merged" else "owner" if target == "accepted" else "runner"
-    record = core.public_record(cfg, 1, job, 0, target, commit=commit)
+    record = (core.public_record(cfg, 1, "owner-finish", 0, "merged", event=101,
+                                 kind="finish", reason="finished_by_owner", run=hub.bound_workflow())
+              if target == "merged" else core.public_record(cfg, 1, job, 0, target, commit=commit))
     record.update({"from": ("pr-open" if target == "merged"
                              else "approved" if target == "dispatched" else "in-review"),
                    "actor": cfg["actors"][role]})
     if first:
         record["timestamp"] = "2025-01-01T00:00:00+00:00"
-    comment = dict(user={"login": cfg["actors"][role]}, body=core.record_body(record))
+    comment = dict(user={"login": cfg["actors"][role]}, body=core.record_body(record),
+                   created_at=WHEN, updated_at=WHEN)
     if first:
         hub.comments_by_issue[1].insert(0, comment)
     else:
