@@ -176,6 +176,8 @@ def test_indirect_product_setup_failure_aborts_poll_after_durable_job_save(tmp_p
     earlier["timestamp"] = "2026-01-01T00:00:00+00:00"
     early_outbox = core.queue(cfg, earlier)
     add(hub, 4)
+    # The approval attempt was already verified before this PR-read outage.
+    core.decision_records(cfg, hub.client(), hub.issues[4])
 
     writer = hub.client()
     product = hub.client("product")
@@ -251,6 +253,8 @@ def test_indirect_product_setup_failure_defers_worker_without_launch(tmp_path, m
     earlier["timestamp"] = "2026-01-01T00:00:00+00:00"
     older_outbox = core.queue(cfg, earlier)
     add(hub, 4)
+    # The approval attempt was already verified before this PR-read outage.
+    core.decision_records(cfg, hub.client(), hub.issues[4])
     cfg["app_auth"] = {"product": {}}
 
     writer = hub.client()
@@ -332,6 +336,8 @@ def test_managed_sync_failure_stops_required_checks(tmp_path, monkeypatch, site)
     earlier["timestamp"] = "2026-01-01T00:00:00+00:00"
     core.queue(cfg, earlier)
     add(hub, 4)
+    # The approval attempt was already verified before this PR-read outage.
+    core.decision_records(cfg, hub.client(), hub.issues[4])
     cfg["app_auth"] = {"product": {}}
     writer, product = hub.client(), hub.client("product")
     issue = writer.issue

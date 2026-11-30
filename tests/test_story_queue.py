@@ -355,10 +355,12 @@ def test_verified_finish_record_releases_dependency(tmp_path, monkeypatch):
     hub.event(1, 'approved')
     hub.approve(1)
     hub.issue(2, 'merged')
-    record = core.public_record(cfg, 2, 'finished', 1, 'merged', event=102)
+    record = core.public_record(cfg, 2, 'owner-finish', 0, 'merged', event=102,
+                                kind='finish', reason='finished_by_owner', run=hub.bound_workflow())
     record.update({'from': 'pr-open', 'actor': cfg['actors']['workflow']})
+    at = hub.issues[2]['updated_at']
     hub.comments_by_issue[2].append({'user': {'login': cfg['actors']['workflow']},
-                                     'body': core.record_body(record)})
+                                     'body': core.record_body(record), 'created_at': at, 'updated_at': at})
     hub.issues[2]['labels'] = [{'name': 'status:approved'}]
     service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
     assert started(cfg) == [1]

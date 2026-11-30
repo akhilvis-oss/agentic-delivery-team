@@ -98,7 +98,8 @@ def test_workflow_stop_requires_current_matching_record(tmp_path, variant):
         record.update(actor=cfg['actors'][actor],
                       **{'from': 'in-review' if variant == 'runner_review' else 'needs-owner'})
         record['timestamp'] = '2026-01-01T00:00:00+00:00' if variant in {'old', 'older_restoration'} else WHEN
-        hub.comments_by_issue[1].append(dict(user={'login': record['actor']}, body=core.record_body(record)))
+        hub.comments_by_issue[1].append(dict(user={'login': record['actor']}, body=core.record_body(record),
+                                            created_at=record['timestamp'], updated_at=record['timestamp']))
     before = len(hub.comments_by_issue[1])
     core.guard_issue(cfg, hub.client('workflow'), 1)
     new = hub.comments_by_issue[1][before:]

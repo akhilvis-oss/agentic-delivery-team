@@ -3,6 +3,7 @@
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
 ## Unreleased
+- **Upgrade the lifecycle guard and service together.** The guard binds decisions to an Actions workflow attempt. Re-approve any story approved between the two upgrades. A mismatched guard and service cannot admit a new approval (#265).
 - **Required tests as a separate build user (#274):** lifecycle and pool configs require `build_user` and build-owned 0700 scratch; pool settings override story configs. Agent CLIs get a private HOME while trusted Git retains its environment. Standalone runners without lifecycle can retain same-user tests.
 - **Manual first upgrade:** after owner build-user setup, migrate runner, pool and smoke settings together. The installed older smoke harness cannot test a candidate requiring them. See `UPGRADE.md`; Linux authentication uses #271's protected key files. Live Linux/macOS isolation and changed-HOME CLI probes remain owner evidence before merge.
 - **Owner review for runner and digest code:** this repository now classifies `runner/*` and `digest/*` as control-critical while retaining their domain-critical patterns and failure-mode evidence (#269).

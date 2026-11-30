@@ -93,7 +93,7 @@ def test_candidate_has_no_framework_authority(tmp_path, monkeypatch):
         assert forbidden not in serialized
         assert forbidden not in json.dumps(smoke.environment(root / "home"))
     assert policy["repository"] == cfg["repository"]
-    assert set(policy["app_auth"]) == {"runner"}
+    assert set(policy["app_auth"]) == {"runner", "product"}
     assert core.read(path)["actors"]["owner"] == cfg["actors"]["owner"]
     # Constructed configs must satisfy the existing runner/service interfaces.
     runner = service.runner_module()
