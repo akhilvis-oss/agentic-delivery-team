@@ -530,7 +530,7 @@ that the latest saved work is used.
 
 With an open PR, re-approval or restart stops with `pr_open_reapproval` (Needs your
 decision). Close the PR and re-approve to rebuild, or merge it and add
-`status:merged` to finish (#184). The old delivery loop ends permanently without
+`status:merged` to finish. The old delivery loop ends permanently without
 another notice; the PR and auto-merge setting stay as they are. A merge may first
 produce a public "blocked → merged was rejected" comment and one failing lifecycle
 check; adding `status:merged` finishes the story. Auto-merge may still merge it

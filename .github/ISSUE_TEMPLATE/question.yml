@@ -1,0 +1,12 @@
+name: Question
+description: Ask about installing or using the kit.
+title: "[Question] "
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to know?
+      description: Share your goal and what you have tried. Remove private paths and credentials.
+    validations:
+      required: true

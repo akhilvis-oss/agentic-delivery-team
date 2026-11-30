@@ -699,3 +699,28 @@ def test_gate_only_first_install_recovers_default_and_checks_agents(tmp_path):
     assert failure.returncode == 1
     assert any(line.startswith('AGENTS.md FAIL ') for line in failure.stdout.splitlines())
     assert failure.stdout.splitlines()[-1] == f'{count - 1} passed, 1 failed'
+
+
+def test_release_sources_and_stop_reasons_contain_no_local_issue_links():
+    from lifecycle.core import STOP_REASONS
+
+    manifest = release_files.load_manifest(ROOT)
+    # Explicit source entries are carried or exported. Kit-only files do not
+    # become adopter issue links when viewed in the adopter's repository.
+    sources = {entry["source"] for entry in manifest["entries"]}
+    issue_link = re.compile(r"(?<![^\W_])(?<![&/{$])#[0-9]+")
+    locations = [(path, (ROOT / path).read_text()) for path in sorted(sources)]
+    locations += list(STOP_REASONS.items())
+    found = [(path, number) for path, text in locations
+             for number, line in enumerate(text.splitlines(), 1) if issue_link.search(line)]
+    assert not found
+
+
+def test_template_grant_and_conduct_are_kit_only():
+    manifest = release_files.load_manifest(ROOT)
+    sources = {entry["source"] for entry in manifest["entries"]}
+    assert {"LICENSE-templates", "CODE_OF_CONDUCT.md"} <= set(manifest["kit_only"])
+    assert {"LICENSE-templates", "CODE_OF_CONDUCT.md"}.isdisjoint(sources)
+    story = next(entry for entry in manifest["entries"]
+                 if entry["source"] == "starter-kit/.github/ISSUE_TEMPLATE/story.yml")
+    assert story["kind"] == "framework"

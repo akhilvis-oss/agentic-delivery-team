@@ -1,10 +1,42 @@
 # agentic-delivery-team
 
-An open-source kit for building software with AI coding agents while you stay the product owner. Agents do the building; the kit adds the checks and balances a good team has, so you only spend time on decisions that need you.
+An open-source kit for people who want AI coding agents to build software on GitHub
+while they decide what to build, approve the work and control what ships. It adds
+a review gate, optional automated task delivery and a record of who did what.
 
-**Guardrails the agent can't talk its way around.** Most agent frameworks guide agents with prompts. This kit enforces the owner's rules outside the agent, on GitHub: a review gate in CI the agent can't edit, a runner that makes the commit instead of the agent, approval only the owner can give, and separate bot identities so the record shows who did what. The guardrails are code, not prompts, so they behave the same whichever AI model or agent you use.
+**Status:** early, maintained by one person. The kit runs on macOS and Linux,
+including WSL2. The latest release's full lifecycle setup uses macOS.
 
-> **Status: experimental (version 0).** Each piece is used on a real project before release. Expect changes between versions. See [Limits](#limits) before relying on it.
+## Before you start
+
+Have a GitHub repository, a POSIX shell, Python 3.11 or later, Git and the GitHub
+CLI (`gh`). A public repository can use GitHub Actions for free. Private
+repositories use Actions minutes and need a plan that supports required checks
+if you want GitHub to block failing merges. The full setup also uses a coding
+agent CLI and GitHub Apps. Budget for the agent's subscription or usage charges
+and, if you enable a model for the stand-up, its model usage.
+
+1. **Review gate only.** Install the gate and choose the rules for your project.
+   This takes about 30 minutes and needs no GitHub Apps, coding agent CLI or
+   background service.
+2. **Full lifecycle and runner.** Configure the local runner, GitHub Apps and
+   lifecycle service to turn approved issues into reviewed PRs. Enable the
+   stand-up and agent pool as needed.
+
+[Install the latest release](https://github.com/akhilvis-oss/agentic-delivery-team/releases/latest)
+with the [install runbook](INSTALL.md). If you already use the kit, follow the
+[upgrade runbook](UPGRADE.md). Both use the release manifest and a read-only checker. The
+[quickstart](docs/quickstart.md) explains the gate setup.
+
+## Support and security
+
+Use the [issue forms](https://github.com/akhilvis-oss/agentic-delivery-team/issues/new/choose)
+for bug reports and questions. Support is best effort, with no response-time promise.
+Only the latest release is supported. Install it, or upgrade to it, before reporting a problem.
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability privately and the
+[security model](docs/security-model.md) before allowing agents to run tests and
+deliver changes.
 
 ## How it works
 
@@ -21,16 +53,16 @@ GitHub is the record throughout: issues, labels, pull requests and reviews hold 
 
 ## What's in the kit
 
-| Piece | What it does | Status | Docs |
+| Piece | What it does | Since | Docs |
 | --- | --- | --- | --- |
-| **Starter kit** | Agent rules (`AGENTS.md`), product agent rules, product docs and a story template to copy into your project | [v0.4.0](https://github.com/akhilvis-oss/agentic-delivery-team/releases/tag/v0.4.0) | [`starter-kit/`](starter-kit/) |
-| **Review gate** | Four review categories (light, standard, domain-critical, control-critical) derived from changed files and enforced in CI | [v0.2.0](https://github.com/akhilvis-oss/agentic-delivery-team/releases/tag/v0.2.0) | [Review categories](docs/review-categories.md) |
-| **Task runner** | Delegates one approved task to a coding agent, gets an independent review, and makes the commit itself after checking the changed paths | [v0.3.0](https://github.com/akhilvis-oss/agentic-delivery-team/releases/tag/v0.3.0) | [Task runner](docs/task-runner.md) |
-| **Task lifecycle and stand-up** | One status label per issue, guarded transitions, owner-only approval, bot identities, and a factual stand-up digest | [v0.4.0](https://github.com/akhilvis-oss/agentic-delivery-team/releases/tag/v0.4.0) | [Lifecycle and digest](docs/v04-lifecycle-digest.md) |
-| **Agent pool** | Several agent slots build approved stories in parallel and review each other's work, within owner-set budgets | [v0.5.0](https://github.com/akhilvis-oss/agentic-delivery-team/releases/tag/v0.5.0) | [Agent pool](docs/agent-pool.md) |
-| **Private-content check** | Catches personal paths and private names before they reach a public repository | Released with v0.2.0 | [`scripts/`](scripts/check_private_content.py) |
+| **Starter kit** | Agent rules (`AGENTS.md`), product agent rules, product docs and a story template to copy into your project | v0.4.0 | [`starter-kit/`](starter-kit/) |
+| **Review gate** | Four review categories (light, standard, domain-critical, control-critical) derived from changed files and enforced in CI | v0.2.0 | [Review categories](docs/review-categories.md) |
+| **Task runner** | Delegates one approved task to a coding agent, gets an independent review, and makes the commit itself after checking the changed paths | v0.3.0 | [Task runner](docs/task-runner.md) |
+| **Task lifecycle and stand-up** | One status label per issue, guarded transitions, owner-only approval, bot identities, and a factual stand-up digest | v0.4.0 | [Lifecycle and digest](docs/v04-lifecycle-digest.md) |
+| **Agent pool** | Several agent slots build approved stories in parallel and review each other's work, within owner-set budgets | v0.5.0 | [Agent pool](docs/agent-pool.md) |
+| **Private-content check** | Catches personal paths and private names before they reach a public repository | v0.2.0 | [`scripts/`](scripts/check_private_content.py) |
 
-The kit works with any coding agent you can run from the command line: agents are defined as commands in configuration, with no per-agent code. Tested with Codex.
+The kit runs coding agents as commands. The task runner is tested with Codex.
 
 ## Proven on a real project
 
@@ -40,49 +72,31 @@ The kit was built by using it. Its first outside proof was a real story in a pri
 - The first two runs **stopped safely**: one on a mis-quoted test command, one on a too-strict stop rule. Nothing was committed, and both receipts were kept.
 - The third run completed in one round. The runner made the commit, a fresh read-only reviewer checked it against the acceptance criteria and found nothing, and 56 tests passed.
 
-The task lifecycle was proven separately in a live trial on this repository, including a bot that tried to approve its own work and was reverted by the guard ([evidence](https://github.com/akhilvis-oss/agentic-delivery-team/issues/38#issuecomment-6745339854)).
+A separate [lifecycle trial](https://github.com/akhilvis-oss/agentic-delivery-team/issues/38#issuecomment-6745339854) confirmed that the guard reverses a bot's attempt to approve its own work.
 
 ## One version, feature switches
 
 A project uses one kit version for everything and turns features on as it needs them: the review gate and product files first, then the runner and pool, then the lifecycle and stand-up. One small file in your repository records the version and the switches. See [versions and feature switches](docs/versions-and-features.md).
-
-## Get started
-
-Ask your agent to follow `INSTALL.md` (or `UPGRADE.md`) at the release tag, then run the checker.
-
-The [install runbook](INSTALL.md), [upgrade runbook](UPGRADE.md) and
-[quickstart](docs/quickstart.md) use one release manifest and the same read-only
-checker. All carried files are installed; feature switches choose what runs.
-Manual setup follows the same runbooks.
 
 ## Limits
 
 Read these before relying on the kit:
 
 - **The gate checks structure, not truth.** It confirms a PR carries the evidence its category needs; it can't prove the evidence is true or that a review was independent.
-- **Coding agents may push through your GitHub account.** Until they have their own identity ([#31](https://github.com/akhilvis-oss/agentic-delivery-team/issues/31)), the merge policy is followed by agents, not enforced by GitHub. The lifecycle and stand-up already use separate bot identities.
-- **Required tests run builder-written code outside the agent sandbox.** Tests, `conftest.py` and imported modules run with the runner OS user's full access and network, just as when you run an AI-written pull request's tests on your own machine. Environment filtering and disposable copies do not prevent access to that user's files or Keychain. The supported pool setup uses a dedicated OS user with no Keychain items or GitHub credentials and access limited to the project and required tool/state files; keep the lifecycle service's App keys under a different OS user that the pool user cannot access. See [pool setup](docs/agent-pool.md#private-setup). An optional test sandbox is [follow-up #73](https://github.com/akhilvis-oss/agentic-delivery-team/issues/73).
-- **macOS and Linux.** App tokens use the macOS Keychain or a protected Linux key file (including the Linux filesystem under WSL2). See [App authentication setup](docs/v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+- **Coding agents may push through your GitHub account.** GitHub sees their pushes as yours, so the merge policy depends on agents following it. The lifecycle and stand-up already use separate bot identities.
+- **Required tests run builder-written code outside the agent sandbox.** Tests, `conftest.py` and imported modules run with the runner OS user's full access and network, just as when you run an AI-written pull request's tests on your own machine. Environment filtering and disposable copies do not prevent access to that user's files or Keychain. The supported pool setup uses a dedicated OS user with no Keychain items or GitHub credentials and access limited to the project and required tool/state files; keep the lifecycle service's App keys under a different OS user that the pool user cannot access. See [pool setup](docs/agent-pool.md#private-setup).
+- **macOS and Linux, including WSL2.** App tokens use the macOS Keychain or a protected Linux key file. See [App authentication setup](docs/v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
 - **Public repositories need one setting from 2 December 2026.** GitHub will block `pull_request_target` workflows by default. Allow it with an Actions policy that targets only the gate and lifecycle workflows; both run trusted code from your default branch and never run pull-request code. See the [quickstart](docs/quickstart.md).
 - **Private repositories on GitHub Free can't block merges.** Required checks need a public repository or a paid plan; there the gate warns but can't stop a merge.
 - **Experimental.** Version 0 may change behaviour between releases. The task runner is tested with Codex; other agents need a configuration entry and a test run.
 - **Parallel stories need the opt-in agent pool.** Without it, stories in a project run one after another. Pool budgets rely on usage the agents report, so treat them as advisory; the fixed reservation per phase is the real safeguard.
 - **You remain responsible.** The kit reduces the review burden; it doesn't remove the need for the owner's judgement on what ships.
 
-## What's next
+## Contributing
 
-Adopt [v0.6.0](https://github.com/akhilvis-oss/agentic-delivery-team/releases/tag/v0.6.0). It bundles everything since v0.5.7:
-- **The safety net and the consolidated lifecycle:** one way to continue, four kinds of stop, a queue, a readiness pass, owner withdrawal and finishing.
-- **The review tier** chosen from your gate's rules.
-- **Install and upgrade** by your own coding agent, from `INSTALL.md` and `UPGRADE.md`, with a read-only checker.
-
-See the [roadmap](ROADMAP.md): next are runner-coordinated parallel lanes and faster checks.
-
-## Contributing and security
-
-Approving a story authorizes agent instructions and test execution. Read the [security model](docs/security-model.md) before approving stories.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md); report vulnerabilities privately, not in public issues. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+The [roadmap](ROADMAP.md) shows what's planned. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 This repository uses its own gate on its own pull requests: [`.github/review-gate.json`](.github/review-gate.json) is both its config and a worked example. Local checks:
 
@@ -97,4 +111,17 @@ The serial command, `python -m pytest -q -p no:cacheprovider` (without `-n auto`
 
 ## Licence
 
-[MIT](LICENSE).
+You may use the kit privately or commercially and change any file.
+
+- Copied framework files stay under [MIT](LICENSE). Keep the installed
+  `LICENSE.agentic-delivery-team` notice with the framework files.
+- You own your filled-in templates, including `AGENTS.md`, product docs, the PR
+  template and the `.github` config files. The kit grants you
+  [MIT No Attribution (MIT-0)](LICENSE-templates) for exactly the `adopter`
+  and `settings` entries in [the manifest](release-files.json), with no
+  licensing notice to keep. The kit's starter story form is a framework file
+  and stays under MIT.
+- Your own licence covers your project's code.
+
+The install checker reports edited framework files. Upgrades stop and ask before
+overwriting them.

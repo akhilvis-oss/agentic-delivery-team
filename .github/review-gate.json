@@ -35,7 +35,7 @@
           "tests/conftest.py",
           "templates/*",
           "requirements-dev.txt",
-          "LICENSE",
+          "LICENSE*",
           "AGENTS.md",
           "starter-kit/*",
           "*.env*",

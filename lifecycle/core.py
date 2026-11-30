@@ -339,6 +339,19 @@ def is_report(cfg, issue):
     )
 
 
+def is_support_issue(issue, events):
+    """Skip bug reports and questions that have never entered the lifecycle."""
+    labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
+    # The current label can appear before its event reaches the history API.
+    if not labels & {"bug", "question"} or any(label.startswith("status:") for label in labels):
+        return False
+    return not any(
+        event.get("event") in {"labeled", "unlabeled"}
+        and (event.get("label") or {}).get("name", "").startswith("status:")
+        for event in events
+    )
+
+
 def status_labels(issue):
     names = [x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])]
     return sorted(x for x in names if x.startswith("status:"))
@@ -570,7 +583,7 @@ STOP_REASONS = {
     "continuation_conflict": "Saved work conflicts with the target branch. Owner: arrange conflict resolution before re-approving, or add Restart: fresh under Owner decisions and re-approve.",
     "continuation_limit": "This story has reached its two-continuation limit without new information. Owner: add the missing information under Owner decisions and re-approve, restart fresh (add Restart: fresh under Owner decisions and re-approve), or split the story.",
     "owner_withdrew": "The owner withdrew this story. Owner: re-approve to start it again.",
-    "pr_open_reapproval": "This story has an open PR. Owner: close the PR and re-approve to rebuild, or merge it and add `status:merged` to finish (#184).",
+    "pr_open_reapproval": "This story has an open PR. Owner: close the PR and re-approve to rebuild, or merge it and add `status:merged` to finish.",
     "continuation_not_applied": "The continued commit is missing from the built head. Owner: reconcile the history before re-approving.",
     "owner_question": 'The builder needs your decision. Owner: add the answer to the story under "Owner decisions", then re-approve.',
     "question_withheld": 'The builder asked a question containing potentially private content, so it could not be published. Owner: write "Please ask a public-safe question" under "Owner decisions", then re-approve.',
@@ -2330,12 +2343,14 @@ def label_rejected_story(cfg, client, number, rejected):
 
 def guard_issue(cfg, client, number, *, rejected_approval=None):
     events = client.events(number)
+    issue = client.issue(number)
+    if is_support_issue(issue, events):
+        return False
     canonical, event = canonical_state(cfg, events)
     if rejected_approval is not None and (
         canonical != "approved" or event is None or int(event["id"]) != rejected_approval
     ):
         return False
-    issue = client.issue(number)
     if is_report(cfg, issue):
         return False
     if finish_by_owner(cfg, client, number, events):
@@ -2700,11 +2715,14 @@ def main(argv=None):
             pr_event(cfg, client, event)
         else:
             number = event["issue"]["number"]
-            if finish_by_owner(cfg, client, number, client.events(number)):
+            events = client.events(number)
+            issue = client.issue(number)
+            if is_support_issue(issue, events):
+                return 0
+            if finish_by_owner(cfg, client, number, events):
                 return 0
             attest_approval(cfg, client, event)
             if event.get("action") == "edited" and core_body_changed(event):
-                issue = client.issue(event["issue"]["number"])
                 if state(issue) in {"approved", "dispatched"}:
                     record = public_record(
                         cfg,

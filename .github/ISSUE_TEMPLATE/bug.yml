@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a problem with the latest kit release.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove private paths, account names, tokens and other credentials from anything you paste.
+        Report security vulnerabilities privately using the security link in the issue chooser.
+  - type: input
+    id: version
+    attributes:
+      label: Kit version
+      description: Give the version in .github/agentic-kit.json. Upgrade to the latest release before reporting.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Give the OS and its version. For Linux, include the distribution and whether you use WSL2.
+    validations:
+      required: true
+  - type: input
+    id: features
+    attributes:
+      label: Enabled features
+      description: List the features set to true in .github/agentic-kit.json.
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: What happened?
+      description: Describe the steps, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: checker
+    attributes:
+      label: Checker output
+      description: Paste the relevant output from the install checker after removing paths and tokens. If you could not run it, say why.
+    validations:
+      required: true

@@ -25,6 +25,14 @@ itself start or stop a local component. See the [roadmap](../ROADMAP.md#later).
 
 "Where is this project?" then has a one-line answer, for example: *v0.6.0, everything on except the lifecycle and stand-up.*
 
+## Release and support policy
+
+- Patch releases need no changes to adopter files.
+- Minor release notes list each change by path, so you can review the upgrade.
+- Only the latest release gets fixes and appears under [Releases](https://github.com/akhilvis-oss/agentic-delivery-team/releases).
+  Older versions are kept as tags for upgrade comparisons and are unsupported.
+- The `main` branch has no compatibility promise. Install a release tag.
+
 ## Features
 
 | Feature | What it is | Needs |
