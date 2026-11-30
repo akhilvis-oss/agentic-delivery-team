@@ -84,6 +84,7 @@ Each code belongs to exactly one kind.
 | Needs a fix | `worker_preflight`, `worker_build`, `worker_story_tests`, `worker_runner_checks`, `worker_prerequisite`, `worker_reported_blocked` | The builder stopped without a more specific cause. Ask the operator to resolve the named check, then re-approve. |
 | Needs a fix | `required_check_failed` | Runner or PR checks failed. The comment includes the failure count and up to five bare test function names when reported. Arrange correction, then re-approve. Paths, parameters and logs are never published. Older results or unknown test formats may lack names or counts. |
 | Needs a fix | `reviewer_reported_blocked` | Review needs further work or primary triage. Resolve the review on the linked PR before re-approving. |
+| Needs a fix | `workflow_record_conflict` | Verified lifecycle records disagree about one decision. Inspect the workflow attempts and comments, correct the cause, then approve a fresh event. |
 | Needs a fix | `unexpected_error` | An unexpected error stopped this story only. Ask the operator to investigate the named framework function, then re-approve. The old job will not run again. |
 | Needs a fix | `execution_failed` | Execution stopped or was interrupted. Ask the operator to reconcile the interrupted work, then re-approve. |
 | Needs a fix | `publication_failed`, `publication_uncertain`, `auto_merge_disable_uncertain` | Publishing (including refused writes and failed pushes) or cancelling auto-merge failed or has an unknown outcome. Inspect the PR on GitHub and ask the operator to reconcile it before retrying. |
@@ -271,6 +272,9 @@ reconciliation; preserve the existing receipts and history when investigating.
 ### The bot can't get a token, or gets a permission error
 **Owner.** The App asks for a permission it wasn't given. Open the App's **Permissions & events**, add the permission named in the error, save, and then **accept the updated permissions** on the installation (GitHub sends an email or shows a banner).
 
+### `PermissionRefused`
+**Owner.** GitHub refused a read: a missing permission (for pull requests, the Product App's Pull requests read) or a secondary rate limit. If it persists after a few polls, check the permission.
+
 ### Keychain says "The specified item already exists"
 **Owner.** A key with that name is already stored. Add `-U` to the `security add-generic-password` command to replace it.
 
@@ -324,12 +328,6 @@ authorizing a new task ID. Never reset the blocked job to queued or replay it.
 
 ### Too many emails from bots
 **Owner.** In GitHub **Settings → Notifications**, send notifications to a separate address, or filter on the mailing-list header for the repository. Everything that needs the owner also appears in the stand-up.
-
-### Conflicting workflow records stop a story
-**Needs a fix.** GitHub returned two verified lifecycle records that disagree about
-one decision. The operator should check the workflow attempt and the comment
-history. Keep comment writes with the lifecycle workflow, correct the cause,
-and have the owner approve a fresh event.
 
 ### A lifecycle stop needs an explanation
 Read the issue's stop comment. Builder summaries and open review findings are

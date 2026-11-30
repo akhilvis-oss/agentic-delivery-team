@@ -62,9 +62,12 @@ def story(tmp_path, monkeypatch, enabled=False):
             if path == "/pulls":
                 publications.append(("pr", data))
                 self.pr = {"number": 9, "node_id": "synthetic", "body": data["body"],
-                           "state": "open", "head": {"sha": publications[-2][1],
+                           "state": "open", "merged": False,
+                           "user": {"login": cfg["actors"]["runner"]},
+                           "head": {"sha": publications[-2][1],
                            "ref": self.branch, "repo": {"full_name": cfg["repository"]}},
                            "base": {"ref": "main", "repo": {"full_name": cfg["repository"]}}}
+                self.client.hub.prs[9] = deepcopy(self.pr)
                 return deepcopy(self.pr)
             if path == "/pulls/9":
                 return deepcopy(self.pr)

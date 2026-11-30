@@ -102,7 +102,7 @@ def test_local_only_error_is_write_once_and_retries_incremental_listing(
     original = service.backfill_owner_merge
     reads = []
 
-    def failed(config, api, issue):
+    def failed(config, api, issue, *, pr_client=None):
         reads.append(issue['number'])
         crash()
 

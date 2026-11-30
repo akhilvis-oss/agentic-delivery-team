@@ -71,6 +71,10 @@ class Unavailable(RuntimeError):
     pass
 
 
+class PermissionRefused(Unavailable):
+    """GitHub refused a read with HTTP 403."""
+
+
 class TransitionRejected(ValueError):
     """A policy rejection, distinct from malformed data or programming errors."""
 
@@ -983,7 +987,12 @@ def ordered_records(items):
     return sorted(found.values(), key=lambda item: (stamp(item["timestamp"]), item["key"]))
 
 
-def parsed_records(cfg, comments, expected_issue):
+def restoration_record(item):
+    return (item.get("job") == "guard" and item.get("kind") == "guard"
+            and item.get("reason") == "invalid_status_change")
+
+
+def parsed_records(cfg, comments, expected_issue, *, include_restorations=False):
     trusted = {
         identity
         for identity in cfg["identity_roles"]
@@ -998,8 +1007,7 @@ def parsed_records(cfg, comments, expected_issue):
             item = json.loads(body.split(PREFIX)[1].split(SUFFIX)[0])
             if not isinstance(item, dict):
                 continue
-            if (item.get("job") == "guard" and item.get("kind") == "guard"
-                    and item.get("reason") == "invalid_status_change"):
+            if restoration_record(item) and not include_restorations:
                 continue
             if type(item["version"]) is not int or item["version"] not in SUPPORTED_RECORD_VERSIONS:
                 continue
@@ -1099,9 +1107,11 @@ def metadata_time(value):
 class WorkflowRecords:
     """Check GitHub's repository and attempt metadata before making a decision."""
 
-    def __init__(self, cfg, client):
+    def __init__(self, cfg, client, *, pr_client=None):
         self.cfg = cfg
         self.client = client
+        self.product = pr_client
+        self.state_checked = False
         self.policy = {
             "repository": cfg["repository"],
             "path": cfg.get("lifecycle_workflow", LIFECYCLE_WORKFLOW),
@@ -1110,7 +1120,9 @@ class WorkflowRecords:
 
     def _attempt(self, run):
         identity, attempt = run["id"], run["attempt"]
-        bind_state(self.cfg)
+        if not self.state_checked:
+            bind_state(self.cfg)
+            self.state_checked = True
         path = Path(self.cfg["state_dir"]) / "workflow-attempts" / f"{identity}-{attempt}.json"
         try:
             saved = read(path)
@@ -1121,7 +1133,7 @@ class WorkflowRecords:
         # The public guard has this access through its existing workflow token.
         client = self.client
         if client.role not in {"workflow", "product"}:
-            client = product_read_client(self.cfg, client)
+            client = self.product if self.product is not None else product_read_client(self.cfg, client)
         row = client.request("GET", f"/actions/runs/{identity}/attempts/{attempt}")
         if not isinstance(row, dict):
             raise Unavailable("Workflow attempt metadata is unavailable")
@@ -1158,7 +1170,7 @@ class WorkflowRecords:
         statuses = status_labels(issue)
         past_approval = len(statuses) == 1 and STATUS_NAMES.get(statuses[0][7:]) in STATES - {"draft", "approved"}
         accepted, bound, conflicts = [], {}, set()
-        for item, comment in parsed_records(self.cfg, comments, issue["number"]):
+        for item, comment in parsed_records(self.cfg, comments, issue["number"], include_restorations=True):
             if item["actor"] == self.cfg["actors"]["workflow"]:
                 # PR workflow comment bodies provide history, never PR outcomes.
                 if item["pr"] is not None or not self.trusted(item, comment, past_approval=past_approval):
@@ -1170,23 +1182,25 @@ class WorkflowRecords:
                         if not ignore_conflicts:
                             raise WorkflowRecordConflict(item["issue"], item["event"])
                         conflicts.update((previous, item["key"]))
-            accepted.append(item)
+            if not restoration_record(item):
+                accepted.append(item)
         return ordered_records(item for item in accepted if item["key"] not in conflicts)
 
 
 def decision_records(cfg, client, issue, comments=None, *, ignore_conflicts=False,
-                     observe_pr=True, pr_numbers=()):
+                     observe_pr=True, pr_numbers=(), pr_client=None):
     """Read decision evidence using API-created comment times, not record timestamps."""
     if comments is None:
         comments = client.comments(issue["number"])
-    checked = WorkflowRecords(cfg, client).records(issue, comments, ignore_conflicts=ignore_conflicts)
+    checked = WorkflowRecords(cfg, client, pr_client=pr_client).records(
+        issue, comments, ignore_conflicts=ignore_conflicts)
     if not observe_pr:
         return checked
-    hints = set(pr_numbers)
+    hints = {number for number in pr_numbers if type(number) is int and number > 0}
     hints.update(item["pr"] for item, _ in parsed_records(cfg, comments, issue["number"])
                  if item["pr"] is not None)
     seen = [item for item in checked if not item.get("pr") or item.get("to") != "merged"]
-    for pr in observed_prs(cfg, client, issue["number"], checked, hints):
+    for pr in observed_prs(cfg, client, issue["number"], checked, hints, pr_client=pr_client):
         if not pr["merged"]:
             continue
         if "status:needs-owner" in status_labels(issue) and not owner_merge_verified(
@@ -1200,7 +1214,7 @@ def decision_records(cfg, client, issue, comments=None, *, ignore_conflicts=Fals
     return seen
 
 
-def observed_prs(cfg, client, issue, evidence, numbers):
+def observed_prs(cfg, client, issue, evidence, numbers, *, pr_client=None):
     if not numbers or not any(item["to"] == "dispatched" and has_role(cfg, item["actor"], "runner")
                               for item in evidence):
         return
@@ -1208,7 +1222,8 @@ def observed_prs(cfg, client, issue, evidence, numbers):
              and item["outcome"] == "ready_for_integration"}
     if not heads:
         return
-    reader = client if client.role == "workflow" else pull_request_client(cfg, client)
+    reader = client if client.role == "workflow" else (
+        pr_client if pr_client is not None else pull_request_client(cfg, client))
     for number in sorted(numbers):
         pr = reader.request("GET", f"/pulls/{number}")
         if (pr.get("number") != number or pr.get("state") not in {"open", "closed"}
@@ -1226,13 +1241,9 @@ def product_read_client(cfg, fallback):
     """Reuse the Product credential while the decision client's transport is alive."""
     product = getattr(fallback, "_workflow_product_read", None)
     if product is None:
-        product = GitHub(cfg, "product")
+        product = pull_request_client(cfg) or _LazyProductReads(cfg)
         fallback._workflow_product_read = product
     return product
-
-
-def pull_request_client(cfg, fallback):
-    return product_read_client(cfg, fallback) if "product" in cfg.get("app_auth", {}) else fallback
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1414,6 +1425,8 @@ class GitHub:
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 self.invalidate_app_token()
+            if method == "GET" and exc.code == 403:
+                raise PermissionRefused("GitHub refused a read") from None
             if method != "GET" and exc.code >= 500:
                 raise Uncertain("GitHub write outcome unknown") from None
             raise Unavailable("GitHub request rejected") from None
@@ -1479,6 +1492,30 @@ class GitHub:
             f"/issues/{number}/assignees",
             {"assignees": [self.cfg["actors"]["owner"]]},
         )
+
+
+class _LazyProductReads:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.client = None
+
+    def resolve(self):
+        if self.client is None:
+            self.client = GitHub(self.cfg, "product")
+        return self.client
+
+    def request(self, method, path):
+        if method != "GET":
+            raise ValueError("Product read client only permits GET")
+        return self.resolve().request("GET", path)
+
+    def pages(self, path):
+        return self.resolve().pages(path)
+
+
+def pull_request_client(cfg, fallback=None):
+    """Use existing Product App access, or retain the caller's token-mode client."""
+    return _LazyProductReads(cfg) if "product" in cfg.get("app_auth", {}) else fallback
 
 
 def set_status(client, number, target, *, rejected_approval=False):
@@ -1634,7 +1671,7 @@ def reject_transition(cfg, client, path, entry):
     raise TransitionRejected(message)
 
 
-def flush(cfg, client):
+def flush(cfg, client, *, pr_client=None):
     bind_state(cfg)
     folder = private(Path(cfg["state_dir"]) / "outbox")
     with lock(Path(cfg["state_dir"]) / "outbox.lock") as acquired:
@@ -1670,6 +1707,7 @@ def flush(cfg, client):
                 raise IntegrityError("Wrong outbox repository")
             rejecting = (entry["status"] == "conflict"
                          and entry.get("error") == "transition_not_allowed")
+            resolving_pr_client = False
             try:
                 remote_issue = client.issue(record["issue"])
                 # Verified owner-merge backfill is informational, not job recovery.
@@ -1682,6 +1720,7 @@ def flush(cfg, client):
                     continue
                 comments = client.comments(record["issue"])
                 remote = decision_records(cfg, client, remote_issue, comments, observe_pr=job_record,
+                                          pr_client=pr_client,
                                           ignore_conflicts=record["reason"] == "workflow_record_conflict")
                 if job_record and not can_start(remote_issue, remote):
                     entry.update(status="superseded", error="finished_issue")
@@ -1812,7 +1851,12 @@ def flush(cfg, client):
                         reject_transition(cfg, client, path, entry)
                     if (not finishing and record["from"] == "needs-owner"
                             and record["to"] == "merged"):
-                        reader = client if client.role == "workflow" else pull_request_client(cfg, client)
+                        reader = pr_client if pr_client is not None and expected_role != "workflow" else client
+                        resolve = getattr(reader, "resolve", None)
+                        if record["pr"] and resolve is not None:
+                            resolving_pr_client = True
+                            reader = resolve()
+                            resolving_pr_client = False
                         pr = reader.request("GET", f"/pulls/{record['pr']}") if record["pr"] else None
                         if (expected_role not in {"workflow", "runner"} or pr is None
                                 or not owner_merge_verified(cfg, record["issue"], remote, pr)
@@ -1868,12 +1912,14 @@ def flush(cfg, client):
                 entry.update(status="unsynced", error="workflow_record_conflict")
                 save(path, entry)
                 queue_workflow_conflict(cfg, client, remote_issue, exc.event)
-            except Unavailable:
+            except Unavailable as exc:
                 if rejecting:
                     blocked_issues.add(record["issue"])
                     continue
                 entry["status"] = "unsynced"
                 save(path, entry)
+                if resolving_pr_client or getattr(pr_client, "setup_error", None) is exc:
+                    raise
                 if rejections:
                     raise TransitionRejected("; ".join(rejections)) from None
                 return
@@ -2069,7 +2115,7 @@ def job_records(cfg, job):
     ]
 
 
-def sync_job(config_path, job, client=None):
+def sync_job(config_path, job, client=None, *, pr_client=None):
     cfg = load_config(config_path)
     client = client or GitHub(cfg)
     binding = job["assignment"].get("lifecycle")
@@ -2100,7 +2146,7 @@ def sync_job(config_path, job, client=None):
                            smoke_reporting=job["integration"].get("smoke_reporting", False))
         queue(cfg, record, notice_context=context)
     try:
-        flush(cfg, client or GitHub(cfg))
+        flush(cfg, client, pr_client=pr_client)
         if not job.get("owner_withdrew") and any(
             f["severity"] in cfg["pushback"]["minor"]
             for r in job.get("review_history", [])
@@ -2524,7 +2570,7 @@ def restoration_noticed(cfg, comments, number, event, target, *, verifier=None):
                     and type(item.get("event")) is int and item["event"] == int(event["id"])
                     and item.get("to") == target):
                 run = item.get("run")
-                if run is not None and (not isinstance(run, dict) or set(run) != {"id", "attempt"}
+                if "run" in item and (not isinstance(run, dict) or set(run) != {"id", "attempt"}
                                         or any(type(v) is not int or v < 1 for v in run.values())):
                     continue
                 if verifier is None or verifier.trusted(item, comment, past_approval=target not in {"draft", "approved"}):
@@ -2955,7 +3001,7 @@ def main(argv=None):
             pr_event(cfg, client, event)
         else:
             number = event["issue"]["number"]
-            if run_id := os.environ.get("GITHUB_RUN_ID"):
+            if os.environ.get("GITHUB_EVENT_NAME") == "issues" and (run_id := os.environ.get("GITHUB_RUN_ID")):
                 cfg["_issues_workflow_run"] = {"id": int(run_id),
                                                 "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
             try:
@@ -3063,11 +3109,16 @@ def admit_phase(config_path, job):
             raise IntegrityError("Admission changed; owner reconciliation required")
         pr = job.get("integration", {}).get("pr")
         try:
-            evidence = decision_records(cfg, client, issue, pr_numbers=(pr,) if pr else ())
+            evidence = decision_records(cfg, client, issue, pr_numbers=(pr,) if pr else (),
+                                        pr_client=pull_request_client(cfg))
         except WorkflowRecordConflict as exc:
             queue_workflow_conflict(cfg, client, issue, exc.event)
             flush(cfg, client)
             raise
+        except Unavailable as exc:
+            # Once the issue read succeeds, missing decision evidence cannot
+            # authorize another phase through the offline compatibility path.
+            raise IntegrityError("Lifecycle decision evidence unavailable") from exc
         if not can_start(issue, evidence):
             raise IntegrityError("Admission changed; owner reconciliation required")
         dispatches = [r for r in evidence if r["to"] == "dispatched"]
