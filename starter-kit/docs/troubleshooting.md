@@ -234,7 +234,7 @@ still require an owner restart after the stale-heartbeat alert; the launcher
 then rolls back when its start or elapsed-time limit is reached.
 
 ### An issue was labelled `status:draft` automatically
-Expected. Every issue carries one status label, and a new issue starts as a draft. It means "not yet approved for work".
+New stories start with one status label. `status:draft` means the owner has yet to approve the work. The guard leaves bug reports and questions alone when they have no status-label history. If a status label has been applied, the issue follows the story rules.
 
 ### Approval failed or the story did not start
 **Owner.** To approve a draft, sign in as the configured owner, open the issue's **Labels** picker and add `status:approved`. You can leave `status:draft` selected: the guard removes it for a permitted draft → approved transition and records approval of the body at that event. Another identity cannot approve, and other combinations of status labels fail closed.

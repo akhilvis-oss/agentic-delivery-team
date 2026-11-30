@@ -1048,7 +1048,7 @@ class StoryQueue:
                 continue
             if self.rows[number].get("state") == "closed":
                 return None, (f"This story depends on #{number}, which closed without merging. "
-                    f"Owner: if #{number} was finished by hand, add `status:merged` to it (#184); "
+                    f"Owner: if #{number} was finished by hand, add `status:merged` to it; "
                     "otherwise remove the dependency or change the story. Then re-approve.")
             return {"dependency": number}, None
         holder = self.holder(claim)
