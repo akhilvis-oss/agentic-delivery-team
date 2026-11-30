@@ -507,7 +507,7 @@ def test_enqueue_only_never_runs_optional_digest_model(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(service.core, 'load_config', lambda _: {'digest_config': 'must-not-load'})
     monkeypatch.setattr(service.core, 'GitHub', lambda _: object())
-    monkeypatch.setattr(service, 'poll', lambda cfg, client, *, run_jobs: calls.append(run_jobs))
+    monkeypatch.setattr(service, 'poll', lambda cfg, client, *, run_jobs, pr_client=None: calls.append(run_jobs))
     monkeypatch.setattr(standup, 'load_config', lambda _: pytest.fail('queue-only must not call digest/model'))
     assert service.main(['--config', str(tmp_path / 'unused.json'), 'enqueue-only']) == 0
     assert calls == [False]

@@ -25,12 +25,74 @@ if not __package__:
 from lifecycle import app_tokens, core, upgrade
 
 
-def flush_outbox(cfg, client):
+def flush_outbox(cfg, client, *, pr_client=None):
     """Policy rejections are durable issue-local outcomes; other errors still escape."""
     try:
-        core.flush(cfg, client)
+        core.flush(cfg, client, pr_client=pr_client)
     except core.TransitionRejected:
         pass
+
+
+def flush_poll_outbox(cfg, client, pr_client):
+    if pr_client is None:
+        flush_outbox(cfg, client)
+    else:
+        flush_outbox(cfg, client, pr_client=pr_client)
+
+
+class _PollPullRequestReads:
+    """Preserve a first-read setup failure across an already admitted job's save."""
+
+    def __init__(self, client):
+        self.client = client
+        self.setup_error = None
+
+    def check(self):
+        if self.setup_error is not None:
+            raise self.setup_error
+
+    def resolve(self):
+        self.check()
+        resolve = getattr(self.client, "resolve", None)
+        if resolve is None:
+            return self.client
+        try:
+            return resolve()
+        except core.Unavailable as error:
+            self.setup_error = error
+            raise
+
+    def request(self, method, path):
+        if method != "GET":
+            raise ValueError("Product read client only permits GET")
+        return self.resolve().request("GET", path)
+
+    def pages(self, path):
+        return self.resolve().pages(path)
+
+    def sync_job(self, config_path, job):
+        # Keep the service's client and exception classes even when the runner
+        # otherwise loads its own copy of the lifecycle module.
+        core.sync_job(config_path, job, pr_client=self)
+
+
+def load_job_config(runner, path, pr_client):
+    if pr_client is None:
+        return runner.load_config(path)
+    return runner.load_config(path, lifecycle_sync_job=pr_client.sync_job,
+                              lifecycle_sync_check=pr_client.check)
+
+
+@contextlib.contextmanager
+def pr_setup_boundary(pr_client):
+    try:
+        yield
+    except BaseException as exc:
+        # Runner modules load separately. Only a deferral carrying this poll's
+        # exact setup error may be unwrapped here.
+        if pr_client is not None and pr_client.setup_error is not None and exc.__cause__ is pr_client.setup_error:
+            raise pr_client.setup_error from None
+        raise
 
 
 def runner_module():
@@ -160,7 +222,7 @@ def continuation_scope(text):
                   "", text).strip()
 
 
-def continuation(cfg, client, claim, claims_dir, *, prepare=False):
+def continuation(cfg, client, claim, claims_dir, *, prepare=False, pr_client=None):
     """One continuation path; prepare only after the target has been fetched."""
     if prepare:
         if "delivery_resume_checked" not in claim:
@@ -186,10 +248,11 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False):
     claim["restart_fresh"] = fresh
     boundary = max((c["event"] for c in earlier if c.get("restart_fresh")), default=0)
     local = [j for j in jobs(cfg) if j.get("github_number") == claim["issue"]]
+    reader = client if pr_client is None else pr_client
     # Retire the previous delivery loop before either a restart or budget stop.
     for old in local:
         number = old.get("integration", {}).get("pr")
-        if number and client.request("GET", f"/pulls/{number}").get("state") == "open":
+        if number and reader.request("GET", f"/pulls/{number}").get("state") == "open":
             old["delivery_retired"] = True
             job_path = (Path(cfg["state_dir"]) / "jobs" / old["id"]
                         / "runner-state" / "tasks" / (old["id"] + ".json"))
@@ -275,7 +338,7 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False):
         claim["continuation_number"] = min(count + 1, 2)
 
 
-def withdraw_claim(cfg, client, path, claim, issue):
+def withdraw_claim(cfg, client, path, claim, issue, *, pr_client=None):
     labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
     if (claim["stage"] == "finished" or "status:draft" not in labels
             or not core.can_start(issue)):
@@ -286,7 +349,7 @@ def withdraw_claim(cfg, client, path, claim, issue):
     job_path = (Path(cfg["state_dir"]) / "jobs" / claim["job"] / "runner-state"
                 / "tasks" / (claim["job"] + ".json"))
     if job_path.exists():
-        config, job = source_work(cfg, claim["job"])
+        config, job = source_work(cfg, claim["job"], pr_client=pr_client)
         # Only a held runner lock proves that a phase is still live. Never
         # signal a persisted PID or replay an abandoned phase.
         if job["status"].startswith("running_"):
@@ -303,7 +366,7 @@ def withdraw_claim(cfg, client, path, claim, issue):
                     return True
                 claim.clear()
                 claim.update(current)
-                config, job = source_work(cfg, claim["job"])
+                config, job = source_work(cfg, claim["job"], pr_client=pr_client)
                 if not runner.service_claim_owns(cfg, config, job):
                     raise core.IntegrityError("Running claim/job binding changed")
                 fresh = client.issue(claim["issue"])
@@ -319,7 +382,7 @@ def withdraw_claim(cfg, client, path, claim, issue):
         claim["head"] = job.get("head_commit")
     else:
         core.queue(cfg, core.withdrawal_record(cfg, claim["issue"], claim["job"], claim["event"]))
-        flush_outbox(cfg, client)
+        flush_poll_outbox(cfg, client, pr_client)
     claim.update(stage="finished")
     claim.pop("error", None)
     claim.pop("waiting", None)
@@ -327,15 +390,15 @@ def withdraw_claim(cfg, client, path, claim, issue):
     return True
 
 
-def stop_continuation(cfg, client, path, claim, reason, files=None):
-    if withdraw_claim(cfg, client, path, claim, client.issue(claim["issue"])):
+def stop_continuation(cfg, client, path, claim, reason, files=None, *, pr_client=None):
+    if withdraw_claim(cfg, client, path, claim, client.issue(claim["issue"]), pr_client=pr_client):
         return
     record = core.public_record(
         cfg, claim["issue"], claim["job"], 0, "blocked",
         event=claim["event"], reason=reason, conflict_files=files,
     )
     core.queue(cfg, record)
-    flush_outbox(cfg, client)
+    flush_poll_outbox(cfg, client, pr_client)
     claim.update(stage="finished", error=reason)
     core.save(path, claim)
 
@@ -452,12 +515,12 @@ def recover_start_commit(cfg, claim, runner):
     return start
 
 
-def source_work(cfg, job_id):
+def source_work(cfg, job_id, *, pr_client=None):
     """Load only service-owned state and verify its issue/event assignment."""
     if not core.ID.fullmatch(job_id):
         raise core.IntegrityError("Invalid source job")
     root = Path(cfg["state_dir"]) / "jobs" / job_id
-    config = runner_module().load_config(root / "config.json")
+    config = load_job_config(runner_module(), root / "config.json", pr_client)
     job = core.read(root / "runner-state" / "tasks" / (job_id + ".json"))
     assignment = runner_module().verify_assignment(config, job)
     if (job["id"] != job_id or assignment["kind"] != "work"
@@ -537,7 +600,7 @@ def delivery_candidate(cfg, claim, source_id, history):
     return source_id, None
 
 
-def verified_merge_head(cfg, client, issue):
+def verified_merge_head(cfg, client, issue, *, pr_client=None):
     """Return only a reviewed PR head bound to an authenticated merge record."""
     if client is None:
         return None
@@ -545,8 +608,9 @@ def verified_merge_head(cfg, client, issue):
     merges = [r for r in evidence if r["kind"] == "transition" and r["to"] == "merged"
               and r.get("pr") and any(core.has_role(cfg, r["actor"], role)
                                       for role in ("runner", "workflow"))]
+    reader = client if pr_client is None else pr_client
     for record in reversed(merges):
-        pr = client.request("GET", f"/pulls/{record['pr']}")
+        pr = reader.request("GET", f"/pulls/{record['pr']}")
         if (pr.get("merged") is not True or record["commit"] != pr.get("merge_commit_sha")
                 or pr["base"]["ref"] != cfg.get("base_branch", "main")
                 or pr["head"].get("repo", {}).get("full_name") != cfg["repository"]
@@ -566,7 +630,7 @@ def verified_merge_head(cfg, client, issue):
     return None
 
 
-def cleanup(cfg, claim, issue, events=(), *, client=None):
+def cleanup(cfg, claim, issue, events=(), *, client=None, pr_client=None):
     if claim.get("cleaned") or issue["state"] != "closed":
         return
     if not core.ID.fullmatch(claim["job"]):
@@ -636,7 +700,7 @@ def cleanup(cfg, claim, issue, events=(), *, client=None):
             claim.update(cleaned=True, owner_finish_kept_unmerged=True)
             claim.pop("cleanup_pending", None)
             return
-        if ancestor.returncode and head != verified_merge_head(cfg, client, issue):
+        if ancestor.returncode and head != verified_merge_head(cfg, client, issue, pr_client=pr_client):
             claim["cleanup_pending"] = "branch_not_verified_merged"
             return
         # Recheck after network/evidence collection, then let branch -d guard
@@ -669,7 +733,7 @@ def cleanup(cfg, claim, issue, events=(), *, client=None):
     claim.pop("cleanup_pending", None)
 
 
-def backfill_owner_merge(cfg, client, issue):
+def backfill_owner_merge(cfg, client, issue, *, pr_client=None):
     if issue["state"] != "closed":
         return issue
     try:
@@ -690,10 +754,11 @@ def backfill_owner_merge(cfg, client, issue):
     if current and cached.get("outcome") == "not_verifiable":
         return issue
     number = stop["pr"] or (cached.get("pr") if current else None)
-    candidates = ([{"number": number}] if number else client.pages("/pulls?state=closed"))
+    reader = client if pr_client is None else pr_client
+    candidates = ([{"number": number}] if number else reader.pages("/pulls?state=closed"))
     for candidate in candidates:
         # Fetch the authoritative merged flag and head, rather than list metadata.
-        pr = client.request("GET", f"/pulls/{candidate['number']}")
+        pr = reader.request("GET", f"/pulls/{candidate['number']}")
         if not core.owner_merge_verified(cfg, issue["number"], evidence, pr):
             continue
         # Retain the verified candidate before writes so interrupted or
@@ -702,7 +767,7 @@ def backfill_owner_merge(cfg, client, issue):
         record = core.public_record(cfg, issue["number"], f"pr-{pr['number']}", 0, "merged",
                                     commit=pr["merge_commit_sha"], pr=pr["number"])
         core.queue(cfg, record, role="runner")
-        flush_outbox(cfg, client)
+        flush_poll_outbox(cfg, client, pr_client)
         return client.issue(issue["number"])
     # Only completed reads can establish a negative result. Transport
     # failures propagate and remain retryable instead of poisoning cache.
@@ -882,8 +947,9 @@ def queue_wait_text(number, waiting):
 class StoryQueue:
     """One poll's admission facts; unchanged dependencies never need fresh reads."""
 
-    def __init__(self, cfg, client, rows, changed, claims_dir):
+    def __init__(self, cfg, client, rows, changed, claims_dir, *, pr_client=None):
         self.cfg, self.client, self.rows = cfg, client, rows
+        self.pr_client = pr_client
         self.changed, self.claims_dir = changed, claims_dir
         self.path = Path(cfg["state_dir"]) / "queue-facts.json"
         self.facts = core.read(self.path) if self.path.exists() else {}
@@ -1000,7 +1066,8 @@ class StoryQueue:
                 if number not in self.prs:
                     if released.get(str(number)) == generation:
                         return False
-                    self.prs[number] = self.client.request("GET", f"/pulls/{number}")
+                    reader = self.client if self.pr_client is None else self.pr_client
+                    self.prs[number] = reader.request("GET", f"/pulls/{number}")
                 pr = self.prs[number]
                 if pr.get("state") not in {"open", "closed"}:
                     raise core.Unavailable("Slot pull request state unavailable")
@@ -1055,14 +1122,15 @@ class StoryQueue:
         return ({"story": holder} if holder is not None else None), None
 
     def stop(self, path, claim, body):
-        if withdraw_claim(self.cfg, self.client, path, claim, self.client.issue(claim["issue"])):
+        if withdraw_claim(self.cfg, self.client, path, claim, self.client.issue(claim["issue"]),
+                          pr_client=self.pr_client):
             return
         record = core.public_record(self.cfg, claim["issue"], claim["job"], 0, "needs-owner",
                                     event=claim["event"], reason="dependency_closed_unmerged")
         record.update({"from": core.state(self.rows[claim["issue"]]),
                        "actor": self.cfg["actors"]["runner"]})
         core.queue(self.cfg, record, public_body=body + "\n" + core.record_body(record))
-        flush_outbox(self.cfg, self.client)
+        flush_poll_outbox(self.cfg, self.client, self.pr_client)
         claim.update(stage="finished")
         claim.pop("waiting", None)
         claim.pop("error", None)
@@ -1086,11 +1154,13 @@ def exception_name(exc):
 
 @contextlib.contextmanager
 def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
-                   approval=None, observed=None):
+                   approval=None, observed=None, pr_client=None):
     """Isolate bugs; unavailable transports and broken bindings still escape."""
     number = issue["number"]
     try:
         yield
+        if pr_client is not None:
+            pr_client.check()
     except core.StatusLabelError:
         skipped.add(number)
     except Exception as exc:
@@ -1127,7 +1197,9 @@ def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
             candidate = dict(issue=number, event=event,
                              job=f"issue-{number}-event-{event}", stage="claimed")
         if withdraw_claim(cfg, client, Path(cfg["state_dir"]) / "claims" / (candidate["job"] + ".json"),
-                          candidate, client.issue(number)):
+                          candidate, client.issue(number), pr_client=pr_client):
+            if pr_client is not None:
+                pr_client.check()
             return
         record = core.public_record(
             cfg, number, candidate["job"], 0, "blocked", event=candidate["event"],
@@ -1139,7 +1211,7 @@ def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
         candidate.update(stage="finished", error="unexpected_error")
         core.save(Path(cfg["state_dir"]) / "claims" / (candidate["job"] + ".json"), candidate)
         try:
-            flush_outbox(cfg, client)
+            flush_poll_outbox(cfg, client, pr_client)
         except core.Unavailable:
             raise
         except Exception as flush_error:
@@ -1165,7 +1237,7 @@ def waiting_lines(cfg):
     return sorted(lines)
 
 
-def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None):
+def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None, pr_client=None):
     """Apply AC-7 to changes observed by the scan or later admission reads."""
     if claim["stage"] != "enqueued" or not claim.get("config"):
         return False
@@ -1181,7 +1253,7 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None):
     claim_path = Path(cfg["state_dir"]) / "claims" / (claim["job"] + ".json")
     # Owner withdrawal preserves this wait's work; other AC-7 cancellations
     # keep the retry story's save-or-discard rules.
-    if withdraw_claim(cfg, client, claim_path, claim, fresh):
+    if withdraw_claim(cfg, client, claim_path, claim, fresh, pr_client=pr_client):
         return True
     history = (core.records(cfg, client.comments(claim["issue"]), claim["issue"])
                if history is None else history)
@@ -1190,7 +1262,8 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None):
     _, latest = core.canonical_state(cfg, events)
     draft = core.owner_draft_event(cfg, events)
     if (draft and int(draft["id"]) > claim["event"]
-            and withdraw_claim(cfg, client, claim_path, claim, client.issue(claim["issue"]))):
+            and withdraw_claim(cfg, client, claim_path, claim, client.issue(claim["issue"]),
+                               pr_client=pr_client)):
         return True
     running = {"dispatched", "in-progress", "committed", "in-review", "changes-requested"}
     owner_action = (core.state(fresh) not in running
@@ -1211,7 +1284,7 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None):
             job.pop(field, None)
         core.save(path, job)
     else:
-        config = tool.load_config(claim["config"])
+        config = load_job_config(tool, claim["config"], pr_client)
         tool.verify_assignment(config, job)
         if not tool.service_claim_owns(cfg, config, job):
             raise core.IntegrityError("Waiting claim/job binding changed")
@@ -1226,7 +1299,7 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None):
     return True
 
 
-def cancel_waiting(cfg, client, claims, issues, failed, skipped):
+def cancel_waiting(cfg, client, claims, issues, failed, skipped, *, pr_client=None):
     """Retire waiting attempts before continuation can inspect a new claim."""
     for claim in claims:
         if claim["stage"] != "enqueued" or not claim.get("config"):
@@ -1234,18 +1307,21 @@ def cancel_waiting(cfg, client, claims, issues, failed, skipped):
         issue = issues.get(claim["issue"])
         if issue is None or claim["issue"] in failed | skipped:
             continue
-        with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim):
-            cancel_waiting_claim(cfg, client, claim)
+        with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim,
+                            pr_client=pr_client):
+            cancel_waiting_claim(cfg, client, claim, pr_client=pr_client)
 
 
 def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
-         pending_hook=None, full_list=False):
+         pending_hook=None, full_list=False, pr_client=None):
+    if pr_client is not None:
+        pr_client = _PollPullRequestReads(pr_client)
     validate_local(cfg)
     core.bind_state(cfg)
     root = core.private(cfg["state_dir"])
     claims_dir = core.private(root / "claims")
     core.private(cfg["worktree_root"])
-    with core.lock(root / "service.lock") as acquired:
+    with pr_setup_boundary(pr_client), core.lock(root / "service.lock") as acquired:
         if not acquired:
             return []
         try:
@@ -1267,7 +1343,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
         if (upgrade_enabled and (last_check is None or clock() >= last_check + 600)
                 and upgrade.attempt(cfg, ctx, upgrade_read_started)):
             return upgrade.SWITCH
-        flush_outbox(cfg, client)
+        flush_poll_outbox(cfg, client, pr_client)
         listing_at = clock()
         cache = cfg.get("_poll_cache")
         journal_path = root / "public-heartbeat.json"
@@ -1335,20 +1411,20 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
         claims = [core.read(p) for p in sorted(claims_dir.glob("*.json"))]
         reconciled = []
         for issue in issues:
-            with story_boundary(cfg, client, issue, failed, skipped, claims):
+            with story_boundary(cfg, client, issue, failed, skipped, claims, pr_client=pr_client):
                 core.state(issue)
                 if issue["number"] in changed:
-                    issue = backfill_owner_merge(cfg, client, issue)
+                    issue = backfill_owner_merge(cfg, client, issue, pr_client=pr_client)
             reconciled.append(issue)
         issues = reconciled
         by_number = {i["number"]: i for i in issues}
-        cancel_waiting(cfg, client, claims, by_number, failed, skipped)
+        cancel_waiting(cfg, client, claims, by_number, failed, skipped, pr_client=pr_client)
         for issue in issues:
             if issue["number"] in failed | skipped:
                 continue
             approval = {}
             with story_boundary(cfg, client, issue, failed, skipped, claims,
-                                approval=approval):
+                                approval=approval, pr_client=pr_client):
                 core.state(issue)
                 try:
                     action = claim_event(cfg, issue, lambda: client.events(issue["number"]),
@@ -1402,19 +1478,20 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     branch="runner/" + job,
                     worktree=str(Path(cfg["worktree_root"]) / job),
                 )
-                if continuation(cfg, client, claim, claims_dir) is False:
+                if continuation(cfg, client, claim, claims_dir, pr_client=pr_client) is False:
                     continue
                 core.create(path, claim)
         processed = []
         runner = runner_module()
-        queue = StoryQueue(cfg, client, rows, changed, claims_dir)
+        queue = StoryQueue(cfg, client, rows, changed, claims_dir, pr_client=pr_client)
         ordered = []
         for path in sorted(claims_dir.glob("*.json")):
             claim = core.read(path)
             issue = by_number.get(claim["issue"])
             if not issue or claim["issue"] in failed | skipped:
                 continue
-            with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim):
+            with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim,
+                                pr_client=pr_client):
                 ordered.append((queue.order(path), path))
         for _, path in sorted(ordered):
             claim = core.read(path)
@@ -1427,8 +1504,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 continue
             observed = {"issue": issue}
             with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim,
-                                observed=observed):
-                if withdraw_claim(cfg, client, path, claim, issue):
+                                observed=observed, pr_client=pr_client):
+                if withdraw_claim(cfg, client, path, claim, issue, pr_client=pr_client):
                     continue
                 core.state(issue)
                 if claim["stage"] == "claimed" and core.can_start(issue):
@@ -1450,7 +1527,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     evidence = core.records(cfg, client.comments(claim["issue"]), claim["issue"])
                     finished = not core.can_start(issue, evidence)
                 if cancel_waiting_claim(cfg, client, claim, fresh=issue,
-                                        history=evidence if not finished else None):
+                                        history=evidence if not finished else None,
+                                        pr_client=pr_client):
                     finished = not core.can_start(issue)
                 if finished:
                     claim["stage"] = "finished"
@@ -1465,7 +1543,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     # use the normal evidence-bound cleanup below.
                     if (claim.get("error") != "unexpected_error"
                             and not finished and run_jobs and claim.get("config")):
-                        completed_config = runner.load_config(claim["config"])
+                        completed_config = load_job_config(runner, claim["config"], pr_client)
                         completed_job = runner.read(
                             Path(completed_config["state_dir"]) / "tasks" / (claim["job"] + ".json")
                         )
@@ -1477,13 +1555,13 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     events = client.events(claim["issue"])
                     canonical, _ = core.canonical_state(cfg, events)
                     if canonical == core.state(issue):
-                        cleanup(cfg, claim, issue, events, client=client)
+                        cleanup(cfg, claim, issue, events, client=client, pr_client=pr_client)
                     else:
                         claim["cleanup_pending"] = "untrusted_close_state"
                     core.save(path, claim)
                     continue
                 if claim["stage"] == "enqueued":
-                    recovery_config = runner.load_config(claim["config"])
+                    recovery_config = load_job_config(runner, claim["config"], pr_client)
                     recovery_path = (
                         Path(recovery_config["state_dir"])
                         / "tasks"
@@ -1522,9 +1600,9 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     continue
                 fresh = client.issue(claim["issue"])
                 observed["issue"] = fresh
-                if withdraw_claim(cfg, client, path, claim, fresh):
+                if withdraw_claim(cfg, client, path, claim, fresh, pr_client=pr_client):
                     continue
-                if cancel_waiting_claim(cfg, client, claim, fresh=fresh):
+                if cancel_waiting_claim(cfg, client, claim, fresh=fresh, pr_client=pr_client):
                     continue
                 if not core.can_start(fresh) or (fresh.get("body") or "") != claim["task"]:
                     claim.update(
@@ -1534,14 +1612,16 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     continue
                 if claim["stage"] == "claimed":
                     if claim.get("continuation_error"):
-                        stop_continuation(cfg, client, path, claim, claim["continuation_error"])
+                        stop_continuation(cfg, client, path, claim, claim["continuation_error"],
+                                          pr_client=pr_client)
                         continue
                     try:
                         template = delivery_template(cfg, claim)
                     except core.IntegrityError:
                         raise
                     except (ValueError, OSError):
-                        stop_continuation(cfg, client, path, claim, "delivery_configuration_invalid")
+                        stop_continuation(cfg, client, path, claim, "delivery_configuration_invalid",
+                                          pr_client=pr_client)
                         continue
                     if "delivery_settings" not in claim:
                         claim["delivery_settings"] = template["integration"]
@@ -1558,7 +1638,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                             core.save(path, claim)
                         files = continuation(cfg, client, claim, claims_dir, prepare=True)
                         if files:
-                            stop_continuation(cfg, client, path, claim, "continuation_conflict", files)
+                            stop_continuation(cfg, client, path, claim, "continuation_conflict", files,
+                                              pr_client=pr_client)
                             continue
                     if "start_commit" not in claim:
                         try:
@@ -1583,7 +1664,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         notice["public_body"] = (core.record_body(record)
                             + "\nContinuing from the latest saved work; the pasted block is ignored.")
                     outbox = core.queue(cfg, record, **notice)
-                    flush_outbox(cfg, client)
+                    flush_poll_outbox(cfg, client, pr_client)
                     if core.read(outbox)["status"] != "synced":
                         continue
                     claim["stage"] = "dispatched"
@@ -1591,14 +1672,15 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     core.save(path, claim)
                     fresh = client.issue(claim["issue"])
                     observed["issue"] = fresh
-                    if withdraw_claim(cfg, client, path, claim, fresh):
+                    if withdraw_claim(cfg, client, path, claim, fresh, pr_client=pr_client):
                         continue
                 if claim["stage"] in {"dispatched", "enqueued"}:
                     remote_records = core.records(
                         cfg, client.comments(claim["issue"]), claim["issue"]
                     )
                     dispatches = [r for r in remote_records if r["to"] == "dispatched"]
-                    if cancel_waiting_claim(cfg, client, claim, fresh=fresh, history=remote_records):
+                    if cancel_waiting_claim(cfg, client, claim, fresh=fresh, history=remote_records,
+                                            pr_client=pr_client):
                         continue
                     if (
                         core.state(fresh)
@@ -1648,7 +1730,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     )
                     config_path = job_root / "config.json"
                     core.save(config_path, template)
-                    run_config = runner.load_config(config_path)
+                    run_config = load_job_config(runner, config_path, pr_client)
                     job_path = (
                         Path(run_config["state_dir"]) / "tasks" / (claim["job"] + ".json")
                     )
@@ -1683,7 +1765,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     claim.update(stage="enqueued", config=str(config_path))
                     core.save(path, claim)
                 if run_jobs and claim["stage"] == "enqueued":
-                    run_config = runner.load_config(claim["config"])
+                    run_config = load_job_config(runner, claim["config"], pr_client)
                     run_config["_service_retry_clock"] = clock
                     runner.run_once(run_config)
                     job = runner.read(
@@ -1955,19 +2037,21 @@ def main(argv=None):
     client = core.GitHub(cfg)
     if args.action == "reconcile":
         print(json.dumps(core.reconcile(cfg, jobs(cfg), client)))
-    elif args.action == "serve":
+        return 0
+    pr_client = core.pull_request_client(cfg)
+    if args.action == "serve":
         validate_local(cfg)
         core.bind_state(cfg)
         with core.lock(Path(cfg["state_dir"]) / "serve.lock") as acquired:
             if not acquired:
                 raise core.Unavailable("Service is already running")
-            run_loop(cfg, client, args.action)
+            run_loop(cfg, client, args.action, pr_client=pr_client)
     else:
-        run_loop(cfg, client, args.action)
+        run_loop(cfg, client, args.action, pr_client=pr_client)
     return 0
 
 
-def run_loop(cfg, client, action):
+def run_loop(cfg, client, action, *, pr_client=None):
     serving = action == "serve"
     root = Path(cfg["state_dir"]) if serving else None
     failure = restart = None
@@ -1985,7 +2069,7 @@ def run_loop(cfg, client, action):
                        } if serving and "upgrade" in cfg else {}
             if action == "run-once":
                 options["full_list"] = True
-            result = poll(cfg, client, run_jobs=action != "enqueue-only", **options)
+            result = poll(cfg, client, run_jobs=action != "enqueue-only", pr_client=pr_client, **options)
             if result is upgrade.SWITCH:
                 return 0
             if (result is not upgrade.DEFER and action != "enqueue-only"

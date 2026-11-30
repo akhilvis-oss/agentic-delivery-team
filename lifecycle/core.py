@@ -69,6 +69,10 @@ class Unavailable(RuntimeError):
     pass
 
 
+class PermissionRefused(Unavailable):
+    """GitHub refused a read with HTTP 403."""
+
+
 class TransitionRejected(ValueError):
     """A policy rejection, distinct from malformed data or programming errors."""
 
@@ -1227,6 +1231,8 @@ class GitHub:
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 self.invalidate_app_token()
+            if method == "GET" and exc.code == 403:
+                raise PermissionRefused("GitHub refused a read") from None
             if method != "GET" and exc.code >= 500:
                 raise Uncertain("GitHub write outcome unknown") from None
             raise Unavailable("GitHub request rejected") from None
@@ -1292,6 +1298,30 @@ class GitHub:
             f"/issues/{number}/assignees",
             {"assignees": [self.cfg["actors"]["owner"]]},
         )
+
+
+class _LazyProductReads:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.client = None
+
+    def resolve(self):
+        if self.client is None:
+            self.client = GitHub(self.cfg, "product")
+        return self.client
+
+    def request(self, method, path):
+        if method != "GET":
+            raise ValueError("Product read client only permits GET")
+        return self.resolve().request("GET", path)
+
+    def pages(self, path):
+        return self.resolve().pages(path)
+
+
+def pull_request_client(cfg, fallback=None):
+    """Use existing Product App access, or retain the caller's token-mode client."""
+    return _LazyProductReads(cfg) if "product" in cfg.get("app_auth", {}) else fallback
 
 
 def set_status(client, number, target, *, rejected_approval=False):
@@ -1447,7 +1477,7 @@ def reject_transition(cfg, client, path, entry):
     raise TransitionRejected(message)
 
 
-def flush(cfg, client):
+def flush(cfg, client, *, pr_client=None):
     bind_state(cfg)
     folder = private(Path(cfg["state_dir"]) / "outbox")
     with lock(Path(cfg["state_dir"]) / "outbox.lock") as acquired:
@@ -1483,6 +1513,7 @@ def flush(cfg, client):
                 raise IntegrityError("Wrong outbox repository")
             rejecting = (entry["status"] == "conflict"
                          and entry.get("error") == "transition_not_allowed")
+            resolving_pr_client = False
             try:
                 remote_issue = client.issue(record["issue"])
                 # Verified owner-merge backfill is informational, not job recovery.
@@ -1622,7 +1653,13 @@ def flush(cfg, client):
                         reject_transition(cfg, client, path, entry)
                     if (not finishing and record["from"] == "needs-owner"
                             and record["to"] == "merged"):
-                        pr = client.request("GET", f"/pulls/{record['pr']}") if record["pr"] else None
+                        reader = pr_client if pr_client is not None and expected_role != "workflow" else client
+                        resolve = getattr(reader, "resolve", None)
+                        if record["pr"] and resolve is not None:
+                            resolving_pr_client = True
+                            reader = resolve()
+                            resolving_pr_client = False
+                        pr = reader.request("GET", f"/pulls/{record['pr']}") if record["pr"] else None
                         if (expected_role not in {"workflow", "runner"} or pr is None
                                 or not owner_merge_verified(cfg, record["issue"], remote, pr)
                                 or record["commit"] != pr.get("merge_commit_sha")):
@@ -1677,6 +1714,8 @@ def flush(cfg, client):
                     continue
                 entry["status"] = "unsynced"
                 save(path, entry)
+                if resolving_pr_client:
+                    raise
                 if rejections:
                     raise TransitionRejected("; ".join(rejections)) from None
                 return
@@ -1858,7 +1897,7 @@ def job_records(cfg, job):
     ]
 
 
-def sync_job(config_path, job, client=None):
+def sync_job(config_path, job, client=None, *, pr_client=None):
     cfg = load_config(config_path)
     client = client or GitHub(cfg)
     binding = job["assignment"].get("lifecycle")
@@ -1889,7 +1928,7 @@ def sync_job(config_path, job, client=None):
                            smoke_reporting=job["integration"].get("smoke_reporting", False))
         queue(cfg, record, notice_context=context)
     try:
-        flush(cfg, client or GitHub(cfg))
+        flush(cfg, client, pr_client=pr_client)
         if not job.get("owner_withdrew") and any(
             f["severity"] in cfg["pushback"]["minor"]
             for r in job.get("review_history", [])

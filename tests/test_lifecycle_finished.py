@@ -292,7 +292,7 @@ def test_closed_issue_does_not_retry_unconfirmed_rejection(tmp_path):
 def test_service_does_not_swallow_programming_value_error(tmp_path, monkeypatch):
     cfg, client, sleeps, _, _ = simulation(tmp_path, monkeypatch, [None])
 
-    def broken(*args):
+    def broken(*args, pr_client=None):
         raise ValueError("synthetic programming error")
 
     monkeypatch.setattr(core, "flush", broken)
