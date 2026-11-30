@@ -26,3 +26,47 @@ def clear_app_token_cache():
     tokens = sys.modules.get("lifecycle.app_tokens")
     if tokens is not None:
         tokens.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def build_boundary(monkeypatch, tmp_path):
+    """Synthetic OS identities and env-only execution; never invoke real sudo.
+
+    Config fixtures still opt in explicitly. Production validation, bundle handover,
+    process sessions and cleanup execute normally against temporary repositories.
+    """
+    import os
+    from types import SimpleNamespace
+    from lifecycle import service
+    from runner import task_runner
+
+    modules = [task_runner]
+    for module in list(sys.modules.values()):
+        candidate = getattr(module, "runner", None)
+        if getattr(candidate, "__file__", None) == task_runner.__file__:
+            modules.append(candidate)
+    originals = {}
+
+    def patch(module):
+        if id(module) in originals:
+            return module
+        originals[id(module)] = module.build_argv
+        monkeypatch.setattr(module, "build_identity", lambda user: SimpleNamespace(
+            pw_uid=os.getuid(), pw_gid=os.getgid()) if user == "fixture-build" else
+            (_ for _ in ()).throw(KeyError(user)))
+        monkeypatch.setattr(module, "key_identity", lambda: SimpleNamespace(
+            pw_uid=os.getuid() + 100000, pw_dir=str(tmp_path / "synthetic-key-home")))
+        monkeypatch.setattr(module, "build_groups", lambda user, identity: os.getgroups())
+
+        def prefix(config, env, argv):
+            assert config["build_user"] == "fixture-build", "unexpected privileged identity in test"
+            return ["/usr/bin/env", "-i", *[k + "=" + v for k, v in sorted(env.items())], *argv]
+
+        monkeypatch.setattr(module, "build_argv", prefix)
+        return module
+
+    for module in modules:
+        patch(module)
+    factory = service.runner_module
+    monkeypatch.setattr(service, "runner_module", lambda: patch(factory()))
+    return SimpleNamespace(original_argv=originals, patch=patch)

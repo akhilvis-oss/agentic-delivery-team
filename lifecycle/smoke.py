@@ -23,6 +23,7 @@ import urllib.request
 import uuid
 
 from lifecycle import app_tokens, core, private_content
+from runner import task_runner as task_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
@@ -66,12 +67,14 @@ def load_config(path):
         raise ValueError("Three distinct Apps required")
     runner = cfg["runner"]
     fields = {"agent", "agent_home", "worker_model", "reviewer_model", "commit_identity",
-              "verification", "profile", "phase_timeout_seconds", "max_rounds"}
+              "verification", "profile", "phase_timeout_seconds", "max_rounds", "build_user"}
     if (set(runner) - fields or not fields - {"phase_timeout_seconds", "max_rounds"} <= set(runner)
             or runner["agent"].get("environment", {}) not in (
                 {}, {"CODEX_HOME": "{agent_home}"}, {"CLAUDE_CONFIG_DIR": "{agent_home}"})
-            or set(runner["verification"]) - {"commands", "timeout_seconds"}):
+            or set(runner["verification"]) - {"commands", "timeout_seconds", "scratch_dir"}):
         raise ValueError("Smoke runner settings must contain only agent and test configuration")
+    task_runner.build_user_options(runner, required=True)
+    task_runner.verification_options(runner)
     return cfg
 
 
@@ -519,6 +522,7 @@ def workspace(cfg):
 
 
 def run(cfg, candidate, *, clock=time.monotonic, sleep=time.sleep, completed=None):
+    task_runner.build_preflight(cfg["runner"], required=True)
     progress, category, passed = 0, "unavailable", False
     with core.lock(Path(cfg["lock_dir"]) / (core.key(cfg["repository"]) + ".lock")) as acquired:
         if not acquired:

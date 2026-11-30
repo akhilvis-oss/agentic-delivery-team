@@ -43,6 +43,13 @@ def policy(tmp_path):
         cfg["actors"]["runner"]: ["runner"],
         cfg["actors"]["workflow"]: ["workflow"],
     }
+    scratch = tmp_path / "policy-build-scratch"
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for field in ("runner_config", "primary_runner_config"):
+        core.save(cfg[field], {
+            "build_user": "fixture-build",
+            "verification": {"scratch_dir": str(scratch)},
+        })
     path = tmp_path / "lifecycle.json"
     core.save(path, cfg)
     cfg["config_path"] = str(path)
@@ -666,7 +673,10 @@ def configured_service(tmp_path, monkeypatch):
         ),
     )
     runner = fixtures.runner
+    scratch = tmp_path / "build-scratch"
+    scratch.mkdir(mode=0o700)
     settings = dict(
+        build_user="fixture-build", verification={"scratch_dir": str(scratch)},
         worktree=str(tmp_path / "unused"),
         branch="feature",
         state_dir=str(tmp_path / "unused-state"),
@@ -2340,3 +2350,15 @@ def test_trusted_gate_default_or_explicit_legacy_workflow(gate_evidence, legacy)
         client.request = request
     run["pull_requests"][0]["base"] = {"sha": pr["base"]["sha"]}
     assert core.trusted_gate(cfg, client, pr, strict_snapshot=True) == "pass"
+
+
+@pytest.mark.parametrize('action', ['serve', 'run-once'])
+def test_service_start_requires_build_user_before_api(tmp_path, monkeypatch, action):
+    cfg, _, runner = configured_service(tmp_path, monkeypatch)
+    settings = core.read(cfg['primary_runner_config'])
+    settings.pop('build_user')
+    core.save(cfg['primary_runner_config'], settings)
+    monkeypatch.setattr(core, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(core, 'GitHub', lambda *a: pytest.fail('must refuse before API construction'))
+    with pytest.raises(runner.Blocked, match='Build user is required'):
+        service.main(['--config', cfg['config_path'], action])

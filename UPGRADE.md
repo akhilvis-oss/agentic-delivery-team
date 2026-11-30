@@ -13,6 +13,20 @@ After both sides are upgraded, re-approve any story approved during that gap.
 An existing non-default lifecycle workflow can be named with the public
 `lifecycle_workflow` path. No new App permissions are required.
 
+## First build-user upgrade is manual
+
+The first upgrade introducing #274 must be performed manually after the owner
+[sets up the build user](INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only),
+sudoers rule, shared read-only toolchain and build-owned 0700 scratch folder.
+An installed older smoke harness cannot test a candidate that requires this new
+configuration. Do not use automatic candidate switching for this transition.
+Update both runner configs (`build_user`, `verification.scratch_dir`), pool
+(`build_user`, `verification_scratch_dir`) and smoke (`runner.build_user`,
+`runner.verification.scratch_dir`) together. Then run the updated smoke harness
+and installation checker. Linux setup uses the now-merged #271 protected
+[key-file authentication](docs/v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
+Gate-only adopters need no local build account or service (#266).
+
 ## 1. Pin the target and read the current version
 
 Follow `INSTALL.md` section 1 to validate the target tag, compare its resolved commit

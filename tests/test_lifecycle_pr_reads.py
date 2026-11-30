@@ -323,7 +323,9 @@ def test_managed_sync_failure_stops_required_checks(tmp_path, monkeypatch, site)
     claim, = claims(cfg)
     config_path = Path(claim["config"])
     runner_cfg = core.read(config_path)
-    runner_cfg["verification"] = {"commands": [["/usr/bin/true"]], "timeout_seconds": 3}
+    # Keep the build-user scratch folder from the fixture (#274); replace only the commands.
+    runner_cfg["verification"] = {**runner_cfg.get("verification", {}),
+                                  "commands": [["/usr/bin/true"]], "timeout_seconds": 3}
     core.save(config_path, runner_cfg)
     job_dir = Path(runner_cfg["state_dir"])
     job_path = job_dir / "tasks" / (claim["job"] + ".json")

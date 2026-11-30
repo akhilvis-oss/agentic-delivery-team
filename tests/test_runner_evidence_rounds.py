@@ -33,7 +33,8 @@ def test_evidence_round_review_and_exhaustion(tmp_path, monkeypatch, continuatio
     cfg["system_retry_minutes"] = [1]
     core.save(cfg["config_path"], cfg)
     settings = core.read(cfg["runner_config"])
-    settings["verification"] = {"commands": [[sys.executable, "-c", "print('runner check')"]]}
+    settings["verification"] = {"scratch_dir": settings["verification"]["scratch_dir"],
+                                "commands": [[sys.executable, "-c", "print('runner check')"]]}
     core.save(cfg["runner_config"], settings)
     calls, commits, checks, heads = [], [], [], []
     original_commit = runner.runner_commit

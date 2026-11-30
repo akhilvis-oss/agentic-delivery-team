@@ -461,6 +461,9 @@ def test_combined_receipts_obey_configured_question_policy(setup, tmp_path, monk
     lifecycle_cfg["actors"]["owner"] = "fixture-owner"
     lifecycle_cfg["identity_roles"]["fixture-owner"] = ["owner", "product"]
     core.save(lifecycle_cfg["config_path"], lifecycle_cfg)
+    scratch = tmp_path / "build-scratch"
+    scratch.mkdir(mode=0o700)
+    cfg.update(build_user="fixture-build", verification={"scratch_dir": str(scratch)})
     cfg.update(lifecycle_config=lifecycle_cfg["config_path"], readiness=True,
                github_receipts=dict(enabled=True, repository="example/project"))
     runner.save(config_path, cfg)
