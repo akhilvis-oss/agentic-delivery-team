@@ -1853,7 +1853,8 @@ def flush(cfg, client, *, pr_client=None):
                         reject_transition(cfg, client, path, entry)
                     if (not finishing and record["from"] == "needs-owner"
                             and record["to"] == "merged"):
-                        reader = pr_client if pr_client is not None and expected_role != "workflow" else client
+                        reader = client if expected_role == "workflow" else (
+                            pr_client if pr_client is not None else pull_request_client(cfg, client))
                         resolve = getattr(reader, "resolve", None)
                         if record["pr"] and resolve is not None:
                             resolving_pr_client = True
@@ -2318,7 +2319,7 @@ def _attest_approval(cfg, client, event):
             # Missing proof is not permission to leave an unusable approval
             # label behind. Reads can fail while removal and explanation work.
             comments = []
-        proofs = [r for r in decision_records(cfg, client, issue, comments) if r["kind"] == "approval"]
+        proofs = [r for r in decision_records(cfg, client, issue, comments, observe_pr=False) if r["kind"] == "approval"]
         if latest is not None and any(r["event"] >= int(latest["id"]) for r in proofs):
             ignore_snapshot()
         if events:
@@ -2443,7 +2444,7 @@ def _attest_approval(cfg, client, event):
         comments = client.comments(issue["number"])
     except Unavailable:
         reject_labels("Approval proof unavailable; re-approve")
-    proofs = [r for r in decision_records(cfg, client, issue, comments)
+    proofs = [r for r in decision_records(cfg, client, issue, comments, observe_pr=False)
               if r["kind"] == "approval" and r["event"] == int(latest["id"])]
     # Include uncertain/pending publications: a lost response must never allow
     # a second body to be queued for the same event under a different key.
@@ -2485,7 +2486,7 @@ def _attest_approval(cfg, client, event):
     flush(cfg, client)
     if read(path)["status"] != "synced" and not any(
             r["key"] == record["key"]
-            for r in decision_records(cfg, client, issue)):
+            for r in decision_records(cfg, client, issue, observe_pr=False)):
         reject_labels("Approval publication could not be confirmed; re-approve")
 
 
@@ -2629,7 +2630,7 @@ def guard_issue(cfg, client, number, *, rejected_approval=None):
     # never cause the ordinary guard to put the unhonoured approval back.
     comments = client.comments(number) if canonical == "approved" else []
     proven = any(r["kind"] == "approval" and r["event"] == int(event["id"])
-                 for r in decision_records(cfg, client, issue, comments)) if event else False
+                 for r in decision_records(cfg, client, issue, comments, observe_pr=False)) if event else False
     if canonical == "approved" and event is not None and not proven and any(
             c.get("user", {}).get("login") == cfg["actors"]["workflow"]
             and (f"<!-- agentic-approval-rejected:{event['id']}:" in c.get("body", "")
@@ -2676,7 +2677,7 @@ def guard_issue(cfg, client, number, *, rejected_approval=None):
         # Compare concrete logins: the owner can also hold the Product role.
         noticed = actor == cfg["actors"]["runner"]
         comments = client.comments(number)  # Re-read after the producer's label write.
-        remote = decision_records(cfg, client, issue, comments)
+        remote = decision_records(cfg, client, issue, comments, observe_pr=False)
         if actor == cfg["actors"]["workflow"]:
             noticed = noticed or restoration_noticed(cfg, comments, number, event, canonical,
                                                            verifier=WorkflowRecords(cfg, client))

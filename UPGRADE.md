@@ -9,8 +9,9 @@ read the Keychain; the owner uses their own interactive prompt for any required 
 
 When moving from v0.6 to v0.7 with lifecycle enabled, upgrade the guard and the
 service together. Approvals issued between the two upgrades cannot dispatch.
-After both sides are upgraded, re-approve any story approved during that gap.
-An existing non-default lifecycle workflow can be named with the public
+After both sides are upgraded, re-approve affected stories still waiting for
+dispatch. Already-dispatched stories can use older unbound records under the
+upgrade cutoff. An existing non-default lifecycle workflow can be named with the public
 `lifecycle_workflow` path. No new App permissions are required.
 
 ## First build-user upgrade is manual
