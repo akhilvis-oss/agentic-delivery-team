@@ -1,5 +1,4 @@
 {
-  "system_retry_minutes": [5, 20, 60],
   "repository": "<OWNER>/<REPOSITORY>",
   "base_branch": "main",
   "state_dir": "<ABSOLUTE_PRIVATE_LIFECYCLE_STATE>",
