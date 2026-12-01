@@ -1,6 +1,6 @@
 {
   "kit": "agentic-delivery-team",
-  "version": "v0.6.0",
+  "version": "v0.7.0",
   "features": {
     "review_gate": true,
     "product_files": true,
