@@ -10,6 +10,7 @@ import pytest
 from test_runner_integration import (  # noqa: F401
     PUBLIC, STORY, advance, delivery, integration, runner, setup,
 )
+from test_requirement_ids import FENCED_CRITERIA
 
 REAL_DRAFT = getattr(integration, "draft", None)
 COMPLETE = (PUBLIC + "\n## Risk and scope\n"
@@ -198,20 +199,52 @@ def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypat
     assert "REQ-999" not in body
 
 
-def test_below_control_critical_story_mapping_leaves_body_identical(drafting, monkeypatch):
+@pytest.mark.parametrize("pattern", [r"REQ-[0-9]+", r"(?i)req-[0-9]+"])
+def test_below_control_critical_story_mapping_leaves_body_identical(drafting, monkeypatch, pattern):
     case, state = drafting
     config, _, job, client = case
     state["paths"] = ["application.py"]
-    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": None}
     cfg = {"repository": "example/kit"}
     url = "https://github.com/example/kit/issues/1#issuecomment-1"
     args = (runner, config, job, cfg, config["integration"], client, url)
     _, original = integration.draft(*args)
+    state["rules"]["requirement_ids"] = {"pattern": pattern, "allowed": ["REQ-1", "REQ-2"]}
+    _, without_section = integration.draft(*args)
     set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1")
 
     _, with_section = integration.draft(*args)
 
-    assert with_section == original
+    assert with_section == without_section == original
+
+
+def test_fenced_heading_cannot_omit_criterion_from_delivery(drafting, monkeypatch):
+    case, state = drafting
+    _, _, job, client = case
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": None}
+    set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1", story=FENCED_CRITERIA)
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert not client.pushed and not client.writes and client.pr is None
+
+
+@pytest.mark.parametrize("separator", ["|", "\x60", "\t", "\u00a0"], ids=["pipe", "backtick", "tab", "nbsp"])
+def test_table_unsafe_id_refused_even_when_gate_matches(drafting, monkeypatch, separator):
+    import re
+
+    case, state = drafting
+    _, _, job, client = case
+    unsafe = "REQ" + separator + "1"
+    state["rules"]["requirement_ids"] = {
+        "pattern": rf"(?:{re.escape(unsafe)}|REQ-2)", "allowed": [unsafe, "REQ-2"]}
+    assert integration.load_gate().requirement_ids(unsafe, state["rules"]) == {unsafe}
+    set_story(case, monkeypatch, f"## Requirement IDs\n- AC-1: {unsafe}\n- AC-2: REQ-2")
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert not client.pushed and not client.writes and client.pr is None
 
 
 def test_recovered_draft_rechecks_new_target_rules_before_first_push(drafting, monkeypatch):

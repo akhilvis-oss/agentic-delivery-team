@@ -10,6 +10,9 @@ import pytest
 from test_runner import ROOT, commit, execute_delivery, runner, setup  # noqa: F401
 from test_runner_integration import STORY
 
+FENCED_CRITERIA = STORY.replace(
+    "- AC-2:", "~~~markdown\n## Requirement IDs\n- AC-1: REQ-1\n~~~\n- AC-2:")
+
 
 @pytest.fixture
 def gate_base(setup):  # noqa: F811
@@ -64,6 +67,32 @@ def test_first_start_reads_review_base_instead_of_head(gate_base, monkeypatch):
     runner.run_once(config, task_id="requirement-story")
 
     assert runner.read(path)["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
+
+
+@pytest.mark.parametrize("mapping", ["- AC-1: REQ-1", "- AC-1: REQ-1\n- AC-2: REQ-2"])
+def test_fenced_heading_in_acceptance_criteria_stops_before_any_agent(gate_base, monkeypatch, mapping):
+    config, _, _, _ = gate_base
+    story = FENCED_CRITERIA + "\n\n## Requirement IDs\n" + mapping
+    path = runner.enqueue(config, "fenced-criteria", story)
+    monkeypatch.setattr(runner, "execute", lambda *_: pytest.fail("unexpected agent session"))
+
+    runner.run_once(config, task_id="fenced-criteria")
+
+    job = runner.read(path)
+    assert job["status"] == "blocked"
+    assert job["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
+    assert job["round"] == 0
+
+
+def test_fenced_tier_does_not_make_the_early_mapping_mandatory(gate_base, monkeypatch):
+    config, _, _, _ = gate_base
+    story = STORY + "\n\n## Notes\n~~~markdown\n## Review tier\ncontrol-critical\n~~~"
+    path = runner.enqueue(config, "fenced-tier", story)
+    monkeypatch.setattr(runner, "execute", execute_delivery)
+
+    runner.run_once(config, task_id="fenced-tier")
+
+    assert runner.read(path)["status"] == "ready_for_integration"
 
 
 @pytest.mark.parametrize("case", ["missing-rules", "invalid-rules", "invalid-regex", "unusable-regex",

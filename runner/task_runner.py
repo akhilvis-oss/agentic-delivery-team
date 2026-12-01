@@ -2031,15 +2031,17 @@ def story_requirements_valid(config, job, assignment):
         raw = trusted_git(config, "show", f"{base}:.github/review-gate.json")
         gate = integration.load_gate()
         rules = integration.load_rules(raw, gate)
+        if rules.get("requirement_ids") is None:
+            return True
+        ranges = integration.requirement_ranges(gate, rules)
     except Exception:
         # Delivery validates against the target's rules even when this base is unreadable.
         return True
-    if rules.get("requirement_ids") is None:
-        return True
     story = assignment["task_text"]
+    visible = integration.story_without_fences(story)
     try:
-        mapping = integration.requirement_mapping(story, gate, rules)
-        return mapping is not None or integration.story_tier(story) != "control-critical"
+        mapping = integration.requirement_mapping(story, visible, gate, rules, ranges)
+        return mapping is not None or integration.story_tier(visible) != "control-critical"
     except integration.DraftRefused:
         return False
 

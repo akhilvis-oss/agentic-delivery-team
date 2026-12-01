@@ -425,15 +425,19 @@ matrix and pending Checker section. It records the fresh review separately as a
 When the gate sets `requirement_ids`, add a `## Requirement IDs` heading (or
 `### Requirement IDs` in the issue form) at the same level as Acceptance criteria.
 Write one line per criterion, for example `- AC-1: REQ-12, REQ-15`. Use explicit
-IDs allowed by the gate. For control-critical delivery, the runner lists these
-IDs in the PR and adds a Requirement IDs column to the evidence matrix.
+IDs allowed by the gate. IDs cannot contain whitespace, backticks or a pipe.
+Put fenced examples with heading lines outside Acceptance criteria. For
+control-critical delivery, the runner lists these IDs in the PR and adds a
+Requirement IDs column to the evidence matrix.
 
 On a work job's first start, the runner checks the mapping against the gate rules
 at the review base when it can read and load them. It stops with
 `requirement_ids_invalid` for a bad mapping or an explicit control-critical
-request with no mapping. Before pushing a control-critical delivery, it checks
+request with no mapping. A Review tier example inside a code fence is ignored
+for this first-start check. Before pushing a control-critical delivery, it checks
 the mapping again against the target's rules. An invalid mapping stops with
 `requirement_ids_invalid`. A missing mapping stops with `requirement_ids_missing`.
+Lower-tier delivery uses its existing evidence format.
 Fix the approved story and re-approve. Missing, repeated or unsafe
 operator sections stop with `pr_evidence_incomplete` before the push.
 The runner does not infer domain evidence or scope acknowledgements from a PASS.
