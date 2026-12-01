@@ -10,6 +10,9 @@ All notable changes, newest first. Versions follow semantic versioning; while th
 - **Adopter migration:** add `lifecycle/*` to the control-critical patterns in your own `.github/review-gate.json`. The lifecycle guard runs this code with issue-write access; the adopter template now includes this pattern (#269).
 - **Adopter migration:** remove `/system_retry_minutes` from `.github/task-lifecycle.json`. It is a private setting; the v0.6.0 entry said to add it to the public policy, which stops a split install's service. For a non-default schedule, set it in the private lifecycle config (#284).
 
+## Unreleased (v0.7.1)
+- **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.
+
 ## v0.6.0 (2026-11-27): Approve and walk away, installed by your own agent
 - **Install and upgrade by your own coding agent:**
   - `INSTALL.md` and `UPGRADE.md` at each release tag;

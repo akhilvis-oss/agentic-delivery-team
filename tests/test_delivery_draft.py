@@ -57,9 +57,9 @@ def drafting(delivery, monkeypatch):  # noqa: F811
     return case, state
 
 
-def set_story(case, monkeypatch, section):
+def set_story(case, monkeypatch, section, *, story=STORY):
     config, path, job, client = case
-    text = STORY + "\n\n" + section
+    text = story + "\n\n" + section
     job["assignment"]["task_text"] = text
     job["assignment"]["task_sha256"] = hashlib.sha256(text.encode()).hexdigest()
     job["assignment_sha256"] = runner.digest(job["assignment"])
@@ -147,16 +147,76 @@ def test_invalid_operator_evidence_stops_before_any_publication(drafting, eviden
     assert "private-person" not in json.dumps(job["blocked_reason"])
 
 
-def test_requirement_ids_stop_without_publication(drafting):
+@pytest.mark.parametrize("section,reason", [
+    ("", "requirement_ids_missing"),
+    ("## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-3", "requirement_ids_invalid"),
+    ("#### Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2", "requirement_ids_missing"),
+])
+def test_requirement_ids_stop_without_publication(drafting, monkeypatch, section, reason):
     case, state = drafting
     _, _, job, client = case
-    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": None}
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": ["REQ-1", "REQ-2"]}
+    if section:
+        set_story(case, monkeypatch, section)
 
     advance(case)
 
     assert job["status"] == "needs_owner"
-    assert job["integration"]["reason"] == "requirement_ids_unsupported"
+    assert job["integration"]["reason"] == reason
     assert not client.pushed and not client.writes
+
+
+@pytest.mark.parametrize("allowed", [None, ["REQ-1", "REQ-2", "REQ-3"]])
+@pytest.mark.parametrize("heading", ["##", "###"])
+def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypatch, allowed, heading):
+    case, state = drafting
+    config, path, job, client = case
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": allowed}
+    # The three-heading issue-form variant keeps both sections at the same level.
+    set_story(case, monkeypatch,
+              f"{heading} Requirement IDs\n- AC-2: REQ-2 REQ-3\n- AC-1: REQ-1, REQ-2",
+              story=STORY.replace("## ", heading + " "))
+    job["review"]["summary"] = "## Requirement IDs\n- AC-1: REQ-999"
+    job["review_history"][-1]["result"] = deepcopy(job["review"])
+    runner.save_job(config, path, job)
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "owner_merge_required"
+    gate = integration.load_gate()
+    body = client.pr["body"]
+    assert gate.validate(client.pr, state["paths"], state["rules"]) == []
+    assert set(integration.story_section(body, "Requirement IDs").split(", ")) == {"REQ-1", "REQ-2", "REQ-3"}
+    assert "| Criterion | Requirement IDs | Changed paths |" in body
+    assert "| AC-1 | REQ-1, REQ-2 |" in body
+    assert "| AC-2 | REQ-2, REQ-3 |" in body
+    assert "REQ-999" not in body
+
+
+def test_below_control_critical_story_mapping_leaves_body_identical(drafting, monkeypatch):
+    case, state = drafting
+    config, _, job, client = case
+    state["paths"] = ["application.py"]
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": None}
+    cfg = {"repository": "example/kit"}
+    url = "https://github.com/example/kit/issues/1#issuecomment-1"
+    args = (runner, config, job, cfg, config["integration"], client, url)
+    _, original = integration.draft(*args)
+    set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1")
+
+    _, with_section = integration.draft(*args)
+
+    assert with_section == original
+
+
+def test_new_requirement_stops_have_matching_public_reasons():
+    from lifecycle import core
+
+    for code, kind in (("requirement_ids_invalid", "Needs a fix"),
+                       ("requirement_ids_missing", "Needs your decision")):
+        assert core.STOP_KINDS[code] == kind
+        assert integration.REASONS[code] == core.STOP_REASONS[code]
+        assert runner.block_reason(code) == {"reason_code": code, "reason": core.STOP_REASONS[code]}
 
 
 @pytest.mark.parametrize("bad", ["unreadable", "foreign", "order", "invalid"])

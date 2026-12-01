@@ -2024,6 +2024,31 @@ def begin_system_retry(job, resume):
         job.pop("retry", None)
 
 
+def check_story_requirements(config, job, assignment):
+    integration = integration_api()
+    base = job.get("review_base") or job["base_commit"]
+    try:
+        raw = trusted_git(config, "show", f"{base}:.github/review-gate.json")
+        gate = integration.load_gate()
+        rules = integration.load_rules(raw, gate)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError, re.error):
+        # Delivery validates against the target's rules even when this base is unreadable.
+        return
+    if rules.get("requirement_ids") is None:
+        return
+    story = assignment["task_text"]
+    try:
+        mapping = integration.requirement_mapping(story, gate, rules)
+        if mapping is not None or integration.story_tier(story) != "control-critical":
+            return
+    except integration.DraftRefused:
+        pass
+    reason = block_reason("requirement_ids_invalid")
+    error = Blocked(reason["reason"])
+    error.blocked_reason = reason
+    raise error
+
+
 def run_once(config, state=None, client=None, *, task_id=None):
     service_retry = callable(config.get("_service_retry_clock"))
     clock = config["_service_retry_clock"] if service_retry else time.time
@@ -2116,6 +2141,8 @@ def run_once(config, state=None, client=None, *, task_id=None):
             if not resume and (git(config, "branch", "--show-current") != config["branch"]
                     or git(config, "rev-parse", "HEAD") != expected):
                 raise Blocked("Branch or HEAD changed since enqueue")
+            if not resume and assignment["kind"] == "work":
+                check_story_requirements(config, job, assignment)
             prerequisite = "command_preflight"
             verification_commands(config)
             prerequisite = "agent_compatibility"

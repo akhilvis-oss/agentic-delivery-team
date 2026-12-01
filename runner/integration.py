@@ -28,6 +28,8 @@ REASONS = {
     "stale_head": "The pull request or local head changed; a fresh review is required.",
     "pr_evidence_incomplete": "The pull request's review sections from the runner's public evidence are missing, repeated or not public-safe for the tier its changes need. Owner: fix the runner's public evidence, then re-approve to rebuild from the saved work.",
     "requirement_ids_unsupported": "This project's gate rules require requirement IDs, which runner pull requests don't support yet. Owner: set `requirement_ids` to null in the gate rules, then re-approve, or deliver this story by hand.",
+    "requirement_ids_invalid": "The story's Requirement IDs section doesn't match this project's gate rules: each criterion needs one line with explicit, allowed IDs. Owner: fix the section, then re-approve.",
+    "requirement_ids_missing": "This change needs control-critical review, and this project's gate requires requirement IDs, but the approved story has none. Owner: add a Requirement IDs section mapping each criterion (for example `- AC-1: ID`), then re-approve to rebuild from the saved work.",
     "gate_category_higher": "The trusted base rules require a higher review category than declared.",
     "required_check_failed": "A required check failed; inspect the pull request checks before correcting.",
     "merge_conditions_missing": "Merge evidence is missing or contradicted; owner reconciliation is required.",
@@ -229,14 +231,18 @@ def reviewed(runner, config, job):
         raise ValueError("Reviewed checkout changed") from None
 
 
+def story_headings(text, title):
+    return re.finditer(r"^(#{2,3})[ \t]+" + re.escape(title) + r"[ \t]*\r?$",
+                       text, re.M | re.I)
+
+
 def story_section(text, title, *, trim=True):
     """Read a story section through the next peer/higher heading or separator.
 
     Issue forms use level-three headings; product stories use level two.
     Horizontal whitespace and an optional CR keep LF and CRLF boundaries alike.
     """
-    heading = re.search(r"^(#{2,3})[ \t]+" + re.escape(title) + r"[ \t]*\r?$",
-                        text, re.M | re.I)
+    heading = next(story_headings(text, title), None)
     if not heading:
         return None
     section = re.split(r"(?m)^#{1," + str(len(heading[1])) + r"}[ \t]+|^---[ \t]*\r?$",
@@ -261,6 +267,47 @@ def criteria(text):
     return block, ids
 
 
+def story_tier(text):
+    section = story_section(text, "Review tier")
+    if section is None:
+        return None
+    return next((line.strip().lower() for line in section.splitlines() if line.strip()), "")
+
+
+def requirement_mapping(text, gate, rules):
+    headings = list(story_headings(text, "Requirement IDs"))
+    if not headings:
+        return None
+    ac_heading = next(story_headings(text, "Acceptance criteria"), None)
+    invalid = DraftRefused("requirement_ids_invalid")
+    if len(headings) != 1 or not ac_heading or headings[0][1] != ac_heading[1]:
+        raise invalid
+    try:
+        _, criteria_ids = criteria(text)
+    except ValueError:
+        raise invalid from None
+    settings = rules["requirement_ids"]
+    allowed = settings.get("allowed")
+    pattern = settings["pattern"]
+    ranges = re.compile(rf"(?:{pattern})\s*(?:\.\.|[-–])\s*(?:(?:{pattern})|\d+)")
+    mapping = {}
+    for line in story_section(text, "Requirement IDs", trim=False).splitlines():
+        if not line.startswith("- "):
+            continue
+        match = re.fullmatch(r"- (AC-[1-9]\d*):[ \t]*(.*)", line)
+        if not match or match[1] not in criteria_ids or match[1] in mapping:
+            raise invalid
+        ids = match[2].replace(",", " ").split()
+        if (not ids or ranges.search(match[2])
+                or any(gate.requirement_ids(item, rules) != {item}
+                       or (allowed is not None and item not in allowed) for item in ids)):
+            raise invalid
+        mapping[match[1]] = ids
+    if mapping.keys() != set(criteria_ids):
+        raise invalid
+    return mapping
+
+
 def without_closing_keywords(text):
     return re.sub(
         r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?::\s*|\s+)"
@@ -269,7 +316,7 @@ def without_closing_keywords(text):
         "[keyword removed] ", text, flags=re.I)
 
 
-def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=False):
+def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=False, requirements=None):
     original, ids = criteria(job["assignment"]["task_text"])
     decisions = story_section(job["assignment"]["task_text"], "Owner decisions")
     original = without_closing_keywords(original)
@@ -299,11 +346,17 @@ def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=
     body += "".join(f"| {ac} | {receipt_url}; fresh review {job['review_session']} | PASS: reviewed on {head} |\n"
                     for ac in ids)
     if opts["declared_tier"] == "control-critical":
+        id_column = "| Requirement IDs " if requirements else ""
+        id_separator = "| --- " if requirements else ""
+        if requirements:
+            declared = dict.fromkeys(item for ac in ids for item in requirements[ac])
+            body += "\n## Requirement IDs\n" + ", ".join(declared) + "\n"
         body += ("\n## Acceptance and evidence matrix\n"
-                 "| Criterion | Changed paths | Commands and results | Evidence link | Maker state | Checker verdict |\n"
-                 "| --- | --- | --- | --- | --- | --- |\n")
-        body += "".join(f"| {ac} | Reviewed commit diff | Runner checks PASS | {receipt_url} | VERIFIED | PENDING |\n"
-                        for ac in ids)
+                 f"| Criterion {id_column}| Changed paths | Commands and results | Evidence link | Maker state | Checker verdict |\n"
+                 f"| --- {id_separator}| --- | --- | --- | --- | --- |\n")
+        for ac in ids:
+            mapped = f"| {', '.join(requirements[ac])} " if requirements else ""
+            body += f"| {ac} {mapped}| Reviewed commit diff | Runner checks PASS | {receipt_url} | VERIFIED | PENDING |\n"
         body += "\n## Independent Checker\nVerdict: PENDING\n"
     return body + "\n" + opts.get("public_evidence", "")
 
@@ -330,18 +383,19 @@ def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
             minimum, _, _ = gate.required_tiers(paths, rules)
         except Exception:
             raise DraftRefused("publication_failed") from None
-        section = story_section(job["assignment"]["task_text"], "Review tier")
-        value = next((line.strip().lower() for line in (section or "").splitlines()
-                      if line.strip()), "")
-        invalid = section is not None and value not in TIERS
+        value = story_tier(job["assignment"]["task_text"])
+        invalid = value is not None and value not in TIERS
         tier = max([opts["declared_tier"], minimum, *([value] if value in TIERS else [])],
                    key=TIERS.index)
         saved = {"chosen_tier": tier, "invalid_story_tier": invalid,
                  "target_sha": target_sha, "rules": rules, "changed_files": paths}
+    requirements = None
     if saved["chosen_tier"] == "control-critical" and saved["rules"].get("requirement_ids") is not None:
-        raise DraftRefused("requirement_ids_unsupported")
+        requirements = requirement_mapping(job["assignment"]["task_text"], gate, saved["rules"])
+        if requirements is None:
+            raise DraftRefused("requirement_ids_missing")
     body = body_for(runner, config, job, cfg, {**opts, "declared_tier": saved["chosen_tier"]},
-                    receipt_url, invalid_story_tier=saved["invalid_story_tier"])
+                    receipt_url, invalid_story_tier=saved["invalid_story_tier"], requirements=requirements)
     errors = gate.validate({"body": body, "head": {"sha": job["head_commit"]},
                             "base": {"ref": cfg.get("base_branch", "main")}},
                            saved["changed_files"], saved["rules"])
@@ -380,13 +434,17 @@ def bound_pr(client, cfg, config, job, delivery):
     return pr
 
 
+def load_rules(raw, gate):
+    with tempfile.TemporaryDirectory(prefix="trusted-gate-") as scratch:
+        config_path = Path(scratch) / "review-gate.json"
+        config_path.write_bytes(raw)
+        return gate.load_config(config_path)
+
+
 def trusted_rules(client, cfg, target_sha, gate):
     # Config comes from the immutable target BASE, never the story checkout.
     encoded = client.request("GET", "/contents/.github/review-gate.json?ref=" + target_sha)
-    with tempfile.TemporaryDirectory(prefix="trusted-gate-") as scratch:
-        config_path = Path(scratch) / "review-gate.json"
-        config_path.write_bytes(base64.b64decode(encoded["content"], validate=False))
-        rules = gate.load_config(config_path)
+    rules = load_rules(base64.b64decode(encoded["content"], validate=False), gate)
     if rules["repo_url"] != "https://github.com/" + cfg["repository"] or rules["tiers"]["order"] != TIERS:
         raise ValueError("Unsupported trusted rules")
     return rules

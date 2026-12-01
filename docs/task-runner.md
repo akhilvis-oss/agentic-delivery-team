@@ -419,13 +419,22 @@ argv/output, private paths and agent prose are excluded. `public_evidence` is
 operator-reviewed public text: supply portable test command/results and the
 security, domain and scope evidence your trusted gate requires. Do not put private
 paths or secrets in it. For domain-critical changes include the configured domain
-evidence labels. For control-critical changes the runner includes a six-column
-matrix and pending structural Checker section; the actual fresh review is posted
-as a separate `Checker: PASS` GitHub review, with `commit_id`, reviewer session and
-receipt link. Requirement-ID mappings are not supported in runner PRs. The example gate rules
-default `requirement_ids` to `null`; projects may opt in for manually delivered
-control-critical PRs. A control-critical runner delivery with IDs enabled stops
-before publication with `requirement_ids_unsupported`. Missing, repeated or unsafe
+evidence labels. For control-critical changes the runner includes an evidence
+matrix and pending Checker section. It records the fresh review separately as a
+`Checker: PASS` GitHub review with `commit_id`, reviewer session and receipt link.
+When the gate sets `requirement_ids`, add a `## Requirement IDs` heading (or
+`### Requirement IDs` in the issue form) at the same level as Acceptance criteria.
+Write one line per criterion, for example `- AC-1: REQ-12, REQ-15`. Use explicit
+IDs allowed by the gate. For control-critical delivery, the runner lists these
+IDs in the PR and adds a Requirement IDs column to the evidence matrix.
+
+On a work job's first start, the runner checks the mapping against the gate rules
+at the review base when it can read and load them. It stops with
+`requirement_ids_invalid` for a bad mapping or an explicit control-critical
+request with no mapping. Before pushing a control-critical delivery, it checks
+the mapping again against the target's rules. An invalid mapping stops with
+`requirement_ids_invalid`. A missing mapping stops with `requirement_ids_missing`.
+Fix the approved story and re-approve. Missing, repeated or unsafe
 operator sections stop with `pr_evidence_incomplete` before the push.
 The runner does not infer domain evidence or scope acknowledgements from a PASS.
 
