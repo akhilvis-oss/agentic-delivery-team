@@ -5,7 +5,7 @@ while they decide what to build, approve the work and control what ships. It add
 a review gate, optional automated task delivery and a record of who did what.
 
 **Status:** early, maintained by one person. The kit runs on macOS and Linux,
-including WSL2. The latest release's full lifecycle setup uses macOS.
+including WSL2, with full lifecycle support on both platforms.
 
 ## Before you start
 

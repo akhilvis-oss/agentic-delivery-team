@@ -268,19 +268,37 @@ reconciliation; preserve the existing receipts and history when investigating.
 
 ## Bot identities and keys
 
+### App permissions
+
+<!-- app-permissions:start -->
+| App | Token | When | Metadata | Issues | Contents | Pull requests | Checks | Actions | Commit statuses |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Product | Default | Product work, PR and workflow facts, and digest | Read-only | Read and write | Read-only | Read-only | Read-only | Read-only | No access |
+| Product | `comments_only` | First identity check | Read-only | Read and write | No access | No access | No access | No access | No access |
+| Runner | Default | Issue and label operations | Read-only | Read and write | No access | No access | No access | No access | No access |
+| Runner | `comments_only` | First identity check | Read-only | Read and write | No access | No access | No access | No access | No access |
+| Runner | `fetch_enabled` | Target branch fetch with delivery off | Read-only | Read and write | Read-only | No access | No access | No access | No access |
+| Runner | `integration_enabled` | Delivery, including target branch fetch | Read-only | Read and write | Read and write | Read and write | Read-only | Read-only | No access |
+| Runner | `status_only` | `integration.smoke_reporting` or an upgrade check following this repository | Read-only | No access | No access | No access | No access | No access | Read and write |
+<!-- app-permissions:end -->
+
 ### The bot gets "404" when looking up its installation
 **Owner.** The GitHub App isn't installed on that repository. Open the App's settings, then **Install App**, choose **Only select repositories**, and add the repository.
 
 ### The bot can't get a token, or gets a permission error
-**Owner.** The App asks for a permission it wasn't given. Open the App's **Permissions & events**, add the permission named in the error, save, and then **accept the updated permissions** on the installation (GitHub sends an email or shows a banner).
+**Owner.** Compare the installation with the [App permissions table](#app-permissions).
+Check the modes you enabled in the App's **Permissions & events**. After saving
+a change, accept the updated permissions on the installation.
 
 ### `PermissionRefused`
 **Owner.** GitHub refused a read: a missing permission (for pull requests, the Product App's Pull requests read) or a secondary rate limit. If it persists after a few polls, check the permission.
 
-### Keychain says "The specified item already exists"
-**Owner.** A key with that name is already stored. Add `-U` to the `security add-generic-password` command to replace it.
+### macOS-only: Keychain item already exists
+**Owner.** Pick a fresh item for a first install or round trip. For an intended
+rotation, confirm which item the service uses and update its private reference
+after the new item passes read-back.
 
-### Terminal says "operation not permitted" when reading Downloads
+### macOS-only: Terminal says "operation not permitted" when reading Downloads
 **Owner.** macOS hasn't allowed Terminal to read that folder. Open **System Settings → Privacy & Security → Files & Folders → Terminal**, switch on **Downloads**, then reopen Terminal.
 
 ### Push fails: not authenticated

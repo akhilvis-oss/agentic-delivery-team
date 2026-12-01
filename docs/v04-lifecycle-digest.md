@@ -18,7 +18,10 @@ Copy the two example JSON files into private files. Fill absolute paths locally,
 
 Configure explicit `identity_roles`: the owner identity has `["owner", "product"]`, and the Product App identity has `["product"]`. Runner and Actions identities have their respective roles. The separate `actors` map selects the concrete publishing identity for each automated channel; it is not a one-role-per-person restriction. Role membership controls permitted actions, while owner-only decisions still require the designated owner identity. Configure the canonical `owner`, `runner`, `product` and `workflow` publishing identities. Runner/Product identities must differ from the owner. Use a repository-installed GitHub App installation token or a dedicated machine account's fine-grained token. The runtime performs a fixed read-only GraphQL viewer query before **any write**, and refuses a mismatched/owner identity. An installation/token that cannot satisfy that check is unsupported until verified; use a dedicated account rather than falling back to the owner's credentials. Authentication is explicit environment variables (`token_env`, `product_token_env`), with no `gh`/owner credential discovery or automatic account switching. The optional shared App helper below mints installation tokens in memory.
 
-Grant repository-scoped **Issues write** for labels, comments, follow-ups, assignments and digest issues, and **Contents read** for lifecycle target-branch fetches. Reads of PRs, trusted gate checks and workflow-run metadata additionally require Pull requests read, Checks read and Actions read. With delivery disabled, the fetch token requests exactly Issues write and Contents read (plus implicit Metadata read); ordinary issue-only job tokens retain their existing scope. Delivery-enabled fetch tokens retain the delivery permissions described below. Do not grant repository settings, administration or workflow write. The local client restricts issue transport writes to issue/label endpoints in the single configured repository, rejects redirects, and never interpolates issue/comment text into shell commands.
+Use the [App permissions table](../INSTALL.md#app-permissions) when creating or
+updating the Apps. The local client restricts issue transport writes to
+issue/label endpoints in the single configured repository, rejects redirects,
+and never interpolates issue/comment text into shell commands.
 
 The Product App publishing identity posts stand-ups and minor follow-up issues. The owner also has the Product role, but the automated client never falls back to the owner's token. The model is disabled by default, including the live trial. Only explicit `model.enabled: true` opts into API prose; then set a separate Claude API key in `model.key_env`. The digest's model identifier, token cap, current prices and monthly USD estimate budget are all private configuration; no model or price is hardcoded. The owner's subscription is not used for this API path.
 
@@ -28,7 +31,10 @@ Owner and bot GitHub logins are public policy and may be committed in `.github/t
 
 Copy `templates/app-auth.example.json` to a private local file outside every repository/worktree, for example under the user's OS configuration directory. Use directory mode 0700 and file mode 0600. Set `policy_file` to the absolute trusted public policy file. `app_id` is a positive integer. Each App has exactly one source:
 
-- **macOS:** `keychain_service` and `keychain_account`. Store the base64-encoded, unencrypted RSA PEM in the named generic-password item through the owner's Keychain tooling. The helper still reads it with `/usr/bin/security`. `key_file` is refused on macOS.
+- **macOS:** `keychain_service` and `keychain_account`. Follow the [owner's
+  Keychain step](../INSTALL.md#store-the-keys-on-macos) to store each PEM as a
+  single base64 line. The helper reads it with `/usr/bin/security`. `key_file`
+  is refused on macOS.
 - **Linux (including WSL2):** `key_file`, an absolute path to the unencrypted PEM. Use one key file per App in one protected folder, outside every repository, owned by the lifecycle service OS user, with directory mode 0700 and file mode 0600. The separate build OS user (#274) cannot read these files. The owner runs `install -d -m 700 <key-folder>`, then `install -m 600 <downloaded-key> <key-folder>/<app>.pem`, then `rm -- <downloaded-key>` in their own terminal. No other key copy is made. Never combine `key_file` with either Keychain field.
 
 The App-auth and smoke examples show both source syntaxes; choose the source for your host for **every** App, including smoke owner and framework Apps. Every consumer (GitHub refresh and scoped clients, fetch, upgrade preflight, smoke and smoke watch) uses the same helper.
@@ -42,13 +48,12 @@ Never put the PEM, JWT or installation token in a config, command argument, envi
 Native Linux loader/signing evidence (real modes, POSIX ACL, sticky ancestor and distribution OpenSSL) is required before merge; mock-based tests on macOS are not that evidence. Linux-only synthetic tests exercise these facts in disposable protected scratch. A WSL2/Linux check with the actual service on the outside developer's machine is separate release evidence under #272.
 
 
-`lifecycle/app_tokens.py` authenticates the JWT with `GET /app`, checks its App ID and bot login, looks up only the configured repository installation, and requests a token with an explicit one-element repository list and permissions. It verifies returned scope/permissions/expiry and independently checks the token's accessible repository list. Tokens remain in memory and refresh before expiry; refresh repeats the GraphQL identity preflight before repository access. A configured App failure never falls back to an environment/owner token. Runtime Runner permissions are Issues write; Product additionally needs Contents, Pull requests, Checks and Actions read for citations and digest facts. Metadata read is implicit. Neither gets Contents write, administration or workflow write.
+`lifecycle/app_tokens.py` authenticates the JWT with `GET /app`, checks its App ID and bot login, looks up only the configured repository installation, and requests a token with an explicit one-element repository list and permissions. It verifies returned scope/permissions/expiry and independently checks the token's accessible repository list. Tokens remain in memory and refresh before expiry; refresh repeats the GraphQL identity preflight before repository access. A configured App failure never falls back to an environment/owner token.
 
-Install **both** Apps on the single target repository before this check. A 404 installation lookup can indicate the App has not been installed on the repository; stop and fix installation rather than broadening access or changing the expected identity. Grant the configured runtime read permissions and Issues write at installation; the first-comment tokens are further narrowed to Issues write only.
-
-```sh
-python -m lifecycle.preflight --config '<PRIVATE_APP_CONFIG>' --issue '<TEST_ISSUE_NUMBER>'
-```
+Install **both** Apps on the single target repository, then run the [first identity
+check from the fixed export](../INSTALL.md#github-apps-and-service). A 404 during
+installation lookup can indicate a missing installation. Check the repository
+selection and App settings before proceeding.
 
 This check runs the same GraphQL identity preflight used by the lifecycle transport and posts one fixed comment per App. It stops on an identity mismatch and reports the actual public login. Local receipts persist an attempt **before** a POST; a later invocation can reconcile an existing exact comment, but never blindly repeat an uncertain write. Receipts contain only public identities/comment links and retry state. No workflow labels or task states change. A mismatch is a failed check, never permission to edit policy to match the returned login.
 
