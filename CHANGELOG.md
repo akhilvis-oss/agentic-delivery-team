@@ -16,19 +16,27 @@ All notable changes, newest first. Versions follow semantic versioning; while th
   - `--ref` checks a branch before merging;
   - it's run with `python3 -I -B` and writes nothing.
 - **Nothing hidden in stories, and only trusted authors (#263):** approval refuses stories written by anyone but the owner or the product App, and stories containing HTML comments, link-reference lines, tag or bidi-control characters, or runs of invisible characters. Emoji and Indic, Persian, Arabic and Hebrew text are allowed.
-- **The product agent is locked down (#264):** it asks before posting or opening anything, reads only inside the project, can't reach other repositories, and treats issue and comment text as untrusted data.
+- **Tighter product-agent permissions (#264):**
+  - issue and PR writes prompt for your approval;
+  - file tools read the checkout and any directories you explicitly add, with standard credential paths in your home folder denied;
+  - shell rules allow only listed command patterns, and block `-R`/`--repo` targets and known git escapes;
+  - issue and comment text is treated as untrusted data.
+
+  For stronger isolation, run it as a dedicated OS user ([security model](docs/security-model.md#product-agent-permissions)).
 - **Required tests run as a separate build user (#274):**
   - lifecycle and pool configs require `build_user` and a build-owned `0700` scratch folder;
-  - tests can't read the agents' keys or write to the source tree;
-  - a timeout kills the whole run;
+  - keeping the agents' keys and the source tree out of the tests' reach relies on the documented file permissions;
+  - a timeout kills the test process group, but processes that detach can survive;
   - agent CLIs get a private HOME.
+
+  It's a user boundary, not a sandbox ([security model](docs/security-model.md#required-test-user-boundary)).
 
   Standalone runners without a lifecycle can keep same-user tests.
 - **Linux, including WSL2 (#271, #272):**
   - App keys from a protected key file, with strict ownership, mode, ACL, ancestor and WSL-drive checks, and a fixed `openssl`;
   - systemd user units for the service, the watchdog, upgrades and smoke.
 - **The lifecycle reads pull requests with the Product App (#290).** The service's PR reads no longer fail with HTTP 403 on the Issues-only runner token. A refused read is recorded as `PermissionRefused`.
-- **Workflow records count only when bound to their Actions attempt (#265).**
+- **New workflow decisions must be bound to their Actions attempt (#265).** Older records on stories already past approval are accepted under a cutoff.
 - **Owner review for runner and digest code (#269):** `runner/*` and `digest/*` are control-critical in this repository.
 - **Upgrades create files a release carries for the first time (#270),** such as `LICENSE.agentic-delivery-team`.
 - **README, licence and support for outside adopters (#268):**
