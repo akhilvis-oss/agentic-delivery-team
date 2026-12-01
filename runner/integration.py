@@ -364,7 +364,7 @@ def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=
 def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
     """Choose once from target rules, then validate fixed public evidence.
 
-    Persisted drafts keep their original rules and tier across publication stages.
+    After pushing, persisted drafts keep their original rules and tier.
     Existing deliveries without a draft retain their original configured tier.
     """
     gate = load_gate()
@@ -691,12 +691,13 @@ def advance(runner, config, path, job, client=None):
             return
         if not delivery.get("pr"):
             authorize()
-        if delivery["stage"] == "new" and delivery.get("draft_pending"):
+        if delivery["stage"] == "new" and (delivery.get("draft_pending") or "draft" in delivery):
+            # A recovered pre-push draft can outlive its target's gate policy.
             saved, _ = draft(runner, config, job, cfg, opts, client,
                              "https://github.com/" + cfg["repository"] + "/issues/"
                              + str(job["github_number"]) + "#issuecomment-1")
             delivery.update(draft=saved, chosen_tier=saved["chosen_tier"])
-            delivery.pop("draft_pending")
+            delivery.pop("draft_pending", None)
             persist()
         opts = {**opts, "declared_tier": delivery.get("chosen_tier", opts["declared_tier"])}
         if delivery["stage"] == "new":

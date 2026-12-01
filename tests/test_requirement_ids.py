@@ -66,8 +66,8 @@ def test_first_start_reads_review_base_instead_of_head(gate_base, monkeypatch):
     assert runner.read(path)["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
 
 
-@pytest.mark.parametrize("case", ["missing-rules", "invalid-rules", "no-request", "level-four",
-                                  "valid-mapping", "review-only"])
+@pytest.mark.parametrize("case", ["missing-rules", "invalid-rules", "invalid-regex", "no-request",
+                                  "level-four", "valid-mapping", "review-only"])
 def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkeypatch, case):
     config, rules_path, rules_base, rules = gate_base
     story = STORY + "\n\n## Review tier\ncontrol-critical"
@@ -76,7 +76,10 @@ def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkey
         rules_path.unlink()
     if case == "invalid-rules":
         rules_path.write_text("[]")
-    if case in {"missing-rules", "invalid-rules"}:
+    if case == "invalid-regex":
+        invalid = {**rules, "requirement_ids": {"pattern": r"REQ-[0-9]{4294967296}", "allowed": None}}
+        rules_path.write_text(json.dumps(invalid))
+    if case in {"missing-rules", "invalid-rules", "invalid-regex"}:
         runner.git(config, "add", ".github/review-gate.json")
         commit(config)
     if case in {"no-request", "level-four"}:
@@ -94,7 +97,7 @@ def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkey
 
     job = runner.read(path)
     assert job["status"] == "ready_for_integration"
-    if case in {"missing-rules", "invalid-rules"}:
+    if case in {"missing-rules", "invalid-rules", "invalid-regex"}:
         def request(method, endpoint):
             assert method == "GET"
             if endpoint == "/branches/main":

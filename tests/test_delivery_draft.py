@@ -209,6 +209,26 @@ def test_below_control_critical_story_mapping_leaves_body_identical(drafting, mo
     assert with_section == original
 
 
+def test_recovered_draft_rechecks_new_target_rules_before_first_push(drafting, monkeypatch):
+    case, state = drafting
+    config, path, job, client = case
+    cfg = {"repository": "example/kit"}
+    url = "https://github.com/example/kit/issues/1#issuecomment-1"
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": ["REQ-1", "REQ-2"]}
+    set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2")
+    saved, _ = integration.draft(runner, config, job, cfg, config["integration"], client, url)
+    job["integration"] = {"stage": "new", "draft": saved, "chosen_tier": saved["chosen_tier"]}
+    runner.save_job(config, path, job)
+    state["target"] = "d" * 40
+    state["rules"]["requirement_ids"]["allowed"] = ["REQ-1"]
+
+    advance(case)
+
+    assert state["reads"][-1] == "/contents/.github/review-gate.json?ref=" + state["target"]
+    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert not client.pushed and not client.writes and client.pr is None
+
+
 def test_new_requirement_stops_have_matching_public_reasons():
     from lifecycle import core
 

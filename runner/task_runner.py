@@ -2031,7 +2031,7 @@ def check_story_requirements(config, job, assignment):
         raw = trusted_git(config, "show", f"{base}:.github/review-gate.json")
         gate = integration.load_gate()
         rules = integration.load_rules(raw, gate)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError, re.error):
+    except Exception:
         # Delivery validates against the target's rules even when this base is unreadable.
         return
     if rules.get("requirement_ids") is None:
