@@ -7,7 +7,7 @@ a review gate, optional automated task delivery and a record of who did what.
 **Status:** early, maintained by one person. The kit runs on macOS and Linux,
 including WSL2, with full lifecycle support on both platforms. The review gate
 installs in about 30 minutes. The full lifecycle is **early access**: setup takes
-about 2 hours today, and the next release cuts it down.
+about 2 hours today. Cutting it to under an hour is planned for v0.8.
 
 ## Before you start
 
@@ -87,7 +87,7 @@ Read these before relying on the kit:
 - **The gate checks structure, not truth.** It confirms a PR carries the evidence its category needs; it can't prove the evidence is true or that a review was independent.
 - **Coding agents may push through your GitHub account.** GitHub sees their pushes as yours, so the merge policy depends on agents following it. The lifecycle and stand-up already use separate bot identities.
 - **Required tests run builder-written code.** In lifecycle and pool setups they run as a separate build user; keeping your keys and the source tree out of their reach relies on the documented file permissions. It's not a sandbox: tests keep network access and anything the build user can read, and detached processes can outlive a timeout. Agent CLIs still run as your user and can read your keys. Standalone runners without a lifecycle may run tests as your own user. See the [security model](docs/security-model.md#required-test-user-boundary).
-- **Your coding agent's version is pinned per install.** The runner checks the agent CLI's exact version before every session and stops if it changes. The examples pin the Codex version we tested; set `version_pattern` to your own `codex --version` at install, and run the documented compatibility check. After you upgrade the CLI, re-pin it and run one throwaway job, then inspect its review, commit, job record and receipt before resuming real work (see [CLI upgrades](docs/task-runner.md#migration-and-cli-upgrades)).
+- **Your coding agent's version is pinned per install.** The runner checks the agent CLI's exact version before every session and stops if it changes. The examples pin the Codex version we tested. At install, set `version_pattern` to a regex that matches your own `codex --version` output exactly, for example `^codex-cli 0\.172\.0$` with the dots escaped, and run the documented compatibility check. After you upgrade the CLI, re-pin it and run one throwaway job, then inspect its review, commit, job record and receipt before resuming real work (see [CLI upgrades](docs/task-runner.md#migration-and-cli-upgrades)).
 - **macOS and Linux, including WSL2.** App tokens use the macOS Keychain or a protected Linux key file. See [App authentication setup](docs/v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
 - **Public repositories need one setting from 2 December 2026.** GitHub will block `pull_request_target` workflows by default. Allow it with an Actions policy that targets only the gate and lifecycle workflows; both run trusted code from your default branch and never run pull-request code. See the [quickstart](docs/quickstart.md).
 - **Private repositories on GitHub Free can't block merges.** Required checks need a public repository or a paid plan; there the gate warns but can't stop a merge.
