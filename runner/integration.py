@@ -269,16 +269,34 @@ def criteria(text):
 
 def story_tier(text):
     section = story_section(text, "Review tier")
-    if section is None:
-        return None
-    return next((line.strip().lower() for line in section.splitlines() if line.strip()), "")
+    return None if section is None else next(
+        (line.strip().lower() for line in section.splitlines() if line.strip()), "")
+
+
+def story_without_fences(text):
+    visible, fence = [], ""
+    for line in text.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+        else:
+            visible.append(line)
+    return "".join(visible)
+
+
+def requirement_ranges(pattern):
+    return re.compile(rf"(?:{pattern})\s*(?:\.\.|[-–])\s*(?:(?:{pattern})|\d+)")
 
 
 def requirement_mapping(text, gate, rules):
-    headings = list(story_headings(text, "Requirement IDs"))
+    visible = story_without_fences(text)
+    headings = list(story_headings(visible, "Requirement IDs"))
     if not headings:
         return None
-    ac_heading = next(story_headings(text, "Acceptance criteria"), None)
+    ac_heading = next(story_headings(visible, "Acceptance criteria"), None)
     invalid = DraftRefused("requirement_ids_invalid")
     if len(headings) != 1 or not ac_heading or headings[0][1] != ac_heading[1]:
         raise invalid
@@ -287,11 +305,10 @@ def requirement_mapping(text, gate, rules):
     except ValueError:
         raise invalid from None
     settings = rules["requirement_ids"]
-    allowed = settings.get("allowed")
-    pattern = settings["pattern"]
-    ranges = re.compile(rf"(?:{pattern})\s*(?:\.\.|[-–])\s*(?:(?:{pattern})|\d+)")
+    allowed = None if settings.get("allowed") is None else set(settings["allowed"])
+    ranges = requirement_ranges(settings["pattern"])
     mapping = {}
-    for line in story_section(text, "Requirement IDs", trim=False).splitlines():
+    for line in story_section(visible, "Requirement IDs", trim=False).splitlines():
         if not line.startswith("- "):
             continue
         match = re.fullmatch(r"- (AC-[1-9]\d*):[ \t]*(.*)", line)
@@ -438,7 +455,12 @@ def load_rules(raw, gate):
     with tempfile.TemporaryDirectory(prefix="trusted-gate-") as scratch:
         config_path = Path(scratch) / "review-gate.json"
         config_path.write_bytes(raw)
-        return gate.load_config(config_path)
+        rules = gate.load_config(config_path)
+    if rules.get("requirement_ids") is not None:
+        # A pattern may compile on its own but fail in the gate's expressions.
+        gate.requirement_ids("", rules)
+        requirement_ranges(rules["requirement_ids"]["pattern"])
+    return rules
 
 
 def trusted_rules(client, cfg, target_sha, gate):

@@ -151,6 +151,10 @@ def test_invalid_operator_evidence_stops_before_any_publication(drafting, eviden
     ("", "requirement_ids_missing"),
     ("## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-3", "requirement_ids_invalid"),
     ("#### Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2", "requirement_ids_missing"),
+    ("\x60\x60\x60markdown\n## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2\n\x60\x60\x60",
+     "requirement_ids_missing"),
+    ("~~~markdown\n## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2\n~~~",
+     "requirement_ids_missing"),
 ])
 def test_requirement_ids_stop_without_publication(drafting, monkeypatch, section, reason):
     case, state = drafting
@@ -174,6 +178,7 @@ def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypat
     state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": allowed}
     # The three-heading issue-form variant keeps both sections at the same level.
     set_story(case, monkeypatch,
+              f"~~~~markdown\n{heading} Requirement IDs\n- AC-1: REQ-999\n~~~~\n\n"
               f"{heading} Requirement IDs\n- AC-2: REQ-2 REQ-3\n- AC-1: REQ-1, REQ-2",
               story=STORY.replace("## ", heading + " "))
     job["review"]["summary"] = "## Requirement IDs\n- AC-1: REQ-999"

@@ -66,12 +66,13 @@ def test_first_start_reads_review_base_instead_of_head(gate_base, monkeypatch):
     assert runner.read(path)["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
 
 
-@pytest.mark.parametrize("case", ["missing-rules", "invalid-rules", "invalid-regex", "no-request",
-                                  "level-four", "valid-mapping", "review-only"])
+@pytest.mark.parametrize("case", ["missing-rules", "invalid-rules", "invalid-regex", "unusable-regex",
+                                  "no-request", "fenced-example", "level-four", "valid-mapping", "review-only"])
 def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkeypatch, case):
     config, rules_path, rules_base, rules = gate_base
     story = STORY + "\n\n## Review tier\ncontrol-critical"
     options = {}
+    skip_rules = {"missing-rules", "invalid-rules", "invalid-regex", "unusable-regex"}
     if case == "missing-rules":
         rules_path.unlink()
     if case == "invalid-rules":
@@ -79,11 +80,17 @@ def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkey
     if case == "invalid-regex":
         invalid = {**rules, "requirement_ids": {"pattern": r"REQ-[0-9]{4294967296}", "allowed": None}}
         rules_path.write_text(json.dumps(invalid))
-    if case in {"missing-rules", "invalid-rules", "invalid-regex"}:
+    if case == "unusable-regex":
+        invalid = {**rules, "requirement_ids": {"pattern": r"(?i)req-[0-9]+", "allowed": None}}
+        rules_path.write_text(json.dumps(invalid))
+        story += "\n\n## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-3"
+    if case in skip_rules:
         runner.git(config, "add", ".github/review-gate.json")
         commit(config)
-    if case in {"no-request", "level-four"}:
+    if case in {"no-request", "fenced-example", "level-four"}:
         story = STORY
+        if case == "fenced-example":
+            story += "\n\n~~~markdown\n## Requirement IDs\n- AC-1: invalid\n~~~"
         if case == "level-four":
             story += "\n\n#### Requirement IDs\n- AC-1: invalid"
     if case == "valid-mapping":
@@ -97,7 +104,7 @@ def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkey
 
     job = runner.read(path)
     assert job["status"] == "ready_for_integration"
-    if case in {"missing-rules", "invalid-rules", "invalid-regex"}:
+    if case in skip_rules:
         def request(method, endpoint):
             assert method == "GET"
             if endpoint == "/branches/main":
@@ -106,6 +113,7 @@ def test_inapplicable_early_requirement_check_allows_execution(gate_base, monkey
             return {"content": base64.b64encode(json.dumps(rules).encode()).decode()}
 
         integration = runner.integration_api()
-        with pytest.raises(integration.DraftRefused, match="^requirement_ids_missing$"):
+        reason = "requirement_ids_invalid" if case == "unusable-regex" else "requirement_ids_missing"
+        with pytest.raises(integration.DraftRefused, match=f"^{reason}$"):
             integration.draft(runner, config, job, {"repository": "example/adopter"},
                               {"declared_tier": "standard"}, SimpleNamespace(request=request), "")
