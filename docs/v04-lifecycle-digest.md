@@ -100,7 +100,7 @@ python -m lifecycle.service --config '<PRIVATE_LIFECYCLE_JSON>' reconcile
 python -m lifecycle.core --config '<PRIVATE_LIFECYCLE_JSON>' flush
 ```
 
-`serve` uses `poll_seconds`; no launchd installation is performed. An optional private `digest_config` lets the same loop check digest cadence. Only owner-approved labels dispatch normal work; `needs-primary` dispatches the configured Primary once. Other states wait. The service claims `(issue, approval event, deterministic job ID)` in durable private JSON before changing GitHub or enqueuing. Records use atomic, exclusive publication; crashes after labels/comments/enqueue are reconciled against the same claim/job rather than creating another job. Owner re-approval has a new event ID and a new job.
+`serve` uses `poll_seconds`. The kit leaves service installation to the owner. An optional private `digest_config` lets the same loop check digest cadence. Only owner-approved labels dispatch normal work; `needs-primary` dispatches the configured Primary once. Other states wait. The service claims `(issue, approval event, deterministic job ID)` in durable private JSON before changing GitHub or enqueuing. Records use atomic, exclusive publication; crashes after labels/comments/enqueue are reconciled against the same claim/job rather than creating another job. Owner re-approval has a new event ID and a new job.
 
 Before dispatching each new approved story, the service fetches the configured
 `base_branch` (default `main`) directly from the configured GitHub repository,
@@ -291,9 +291,9 @@ also disappears after the next successful cycle. Neither line includes exception
 messages, request paths, URLs or tokens. Failed notice publication retains the
 private receipts for retry; these notices do not resolve ambiguous writes.
 
-Run `serve` under the supplied launchd template with `KeepAlive` (see below), so
-service-wide errors restart automatically. Retrying temporary GitHub failures does
-not replace process supervision. Polls skipped by the interval or lock do not
+Run `serve` under the supplied launchd job on macOS or the [systemd user unit](../INSTALL.md#linux-user-units)
+on Linux so service-wide errors restart automatically. The supervisor also covers
+failures outside the poll's GitHub retry loop. Polls skipped by the interval or lock do not
 consume recovery receipts or count as successful recovery.
 
 Alerts are **opt-in**. Add `"heartbeat_alert_seconds": 600` to your private combined
@@ -303,7 +303,7 @@ disabled. This example is a starting point; use a longer threshold for long jobs
 Do not edit the kit's existing public policy to try the feature.
 
 The owner must schedule `watchdog` independently of `serve`, for example every minute
-using the separate optional launchd template below. It runs even when `serve` has
+using the separate launchd template below or the Linux user timer. It runs even when `serve` has
 stopped, never dispatches work, and does not depend on digest cadence, pauses, or a
 model. It uses the configured **Product** identity to create an urgent issue assigned
 to the owner. The first watchdog check alerts immediately if no successful poll exists.
@@ -432,9 +432,14 @@ rm "$HOME/Library/LaunchAgents/org.example.agentic-lifecycle-watchdog.plist"
 rm "$HOME/Library/LaunchAgents/org.example.agentic-lifecycle.plist"
 ```
 
-Retain private state and logs for reconciliation. On other platforms, owners can
-schedule the same `serve` and separate `watchdog` commands with their own service
-manager; non-macOS templates and installation automation are outside this story.
+Retain private state and logs for reconciliation. On Linux and WSL2 use the
+[systemd user units](../INSTALL.md#linux-user-units). The ordinary serve unit
+restarts on failure. The upgrade variant replaces it under the same name and
+also restarts after a successful switch exits 0. Both variants wait 30 seconds
+between starts on automatic restart. The launcher retains the three-start and
+ten-minute rollback limits. Leave the watchdog and optional smoke timer on fixed
+approved installs. Measure the watchdog's awake schedule on the target before
+choosing the alert threshold.
 
 After an owner merges a reviewed PR, a story stopped at `needs-owner` for
 `owner_merge_required` becomes `merged`. Both the workflow and the service verify

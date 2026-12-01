@@ -60,13 +60,14 @@ and runs `upgrade-check` in an isolated Python child with a 120-second limit.
 That action imports code, loads config and mints configured App-role tokens;
 it never starts an agent. Temporary GitHub failures (exit 75) retry. Unsafe
 archives, definite check failures and check timeouts refuse that commit.
-Passing checks save an atomic pending switch and exit cleanly for launchd.
+Passing checks save an atomic pending switch and exit cleanly for launchd or the
+systemd upgrade unit to restart the launcher.
 The candidate ignores the saved cursor and confirms after reads and status
 publication succeed, before any claim or job. Failed publication runs no jobs.
 Upgrade and rollback notices persist in the status comment.
 
-Install the launcher and replacement plist once as described in the
-[lifecycle guide](v04-lifecycle-digest.md#optional-owner-run-macos-login-setup).
+Install the launcher once with the [macOS replacement plist](v04-lifecycle-digest.md#optional-owner-run-macos-login-setup)
+or the [Linux upgrade unit](../INSTALL.md#linux-user-units).
 The launcher rolls back at the fourth unconfirmed start, or a start at least ten
 minutes after the first. Under `serve`, a pending version starts one daemon timer
 at its first poll, after validation, state binding and upgrade-context reads.
@@ -74,8 +75,8 @@ It exits with code 70 at `pending_since` plus 600 whole wall-clock seconds, with
 writing `service-error.json`; an empty start time gets the full ten minutes from
 timer startup. An already-expired deadline exits in the polling thread before
 the rest of that poll. Confirmation cancels the timer only after the atomic
-switch write, before claims or jobs. launchd's `KeepAlive` restarts the launcher,
-which rolls back and records "Rolled back from <commit>: did not confirm".
+switch write, before claims or jobs. launchd's `KeepAlive` or the systemd upgrade
+unit restarts the launcher, which rolls back and records "Rolled back from <commit>: did not confirm".
 A GitHub outage lasting ten minutes straight after an upgrade can therefore
 roll back and refuse a good commit; investigate, then retry with `upgrade-clear`.
 Hangs before the timer starts, including validation, state binding and context

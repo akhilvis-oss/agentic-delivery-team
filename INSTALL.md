@@ -8,6 +8,9 @@
   Follow the same repository steps, then set up the GitHub Apps, an installed coding
   agent and the local service. Budget for agent usage and Actions minutes on private
   repositories. The same private-repository plan rules apply.
+- **[Full lifecycle and runner (Linux or WSL2)](#linux-user-units).** Follow the same
+  repository and App steps with protected key files, a separate build user and the
+  systemd user units below.
 
 Both paths need a POSIX shell (macOS, Linux or WSL2), `python3` 3.11 or later, Git
 and the GitHub CLI (`gh`). Run `gh auth status` to confirm sign-in. Use a paid plan
@@ -24,7 +27,7 @@ Terminal or Keychain tool; do not capture that prompt or its output.
 Ask the owner for the target release tag, the target repository checkout and feature
 choices. Start with the gate-only defaults unless the owner chooses more.
 App authentication supports macOS Keychain and protected Linux key files, including WSL2.
-The launchd service templates require macOS; Linux service management is separate.
+Use launchd on macOS or a systemd user manager on Linux and WSL2 for the full lifecycle.
 
 The agent assigns `TAG`, `RELEASE_REPO`, `EXPORT`, `RELEASE_JSON` and `CHECKOUT` to
 owner-approved values. The three release paths are new scratch locations outside the
@@ -184,10 +187,10 @@ MIT notice with the copied code and never overwrite the project's own licence. `
   Do not open the owner's private config afterwards.
   Using the owner's populated private config, run the fixed command
   `python3 -I "$EXPORT/lifecycle/core.py" --config "$PRIVATE_CONFIG" setup-labels`. Ask the owner to
-  install the matching lifecycle and watchdog launchd templates with unique labels,
-  fixed install/Python references and private logs. Start them only with authorization,
-  and confirm a fresh heartbeat. `docs/v04-lifecycle-digest.md` supplies the same-tag
-  commands. Never copy secrets into a plist or the repository.
+  install the service and separate watchdog scheduler with fixed install and Python
+  references. Use the launchd steps in `docs/v04-lifecycle-digest.md` on macOS or the
+  [Linux user units](#linux-user-units) below. Start them only with authorization and
+  confirm a fresh heartbeat. Keep unit files, config and logs private.
 - **Stand-up:** the owner configures `templates/standup.example.json` privately and
   authorizes the matching scheduling setup. Do not enable it implicitly with lifecycle.
 
@@ -222,6 +225,93 @@ The gate workflow is the committed `.github/task-lifecycle.json`
 A missing configured workflow fails without fallback. The summary is `N passed, M failed`. Placeholder failures name the item and line,
 never values. Fill that destination's shipped template tokens, template repository
 URL and unchanged historical sample domain rule; unrelated notation is allowed.
+
+## Linux user units
+
+The lifecycle service runs under the key user's systemd user manager. Complete
+the separate build-user setup below first. Choose a unique `UNIT_PREFIX` in
+lowercase letters, digits and hyphens for this installation, such as
+`example-lifecycle`. Render the selected templates into a private scratch
+directory `RENDERED_UNITS` outside every repository.
+
+| Template under `templates/` | Installed name |
+| --- | --- |
+| `lifecycle-serve.service.example` | `$UNIT_PREFIX.service` |
+| `lifecycle-serve-upgrade.service.example` | `$UNIT_PREFIX.service` when approved for the upgrade launcher, in place of the ordinary serve unit |
+| `lifecycle-watchdog.service.example` | `$UNIT_PREFIX-watchdog.service` |
+| `lifecycle-watchdog.timer.example` | `$UNIT_PREFIX-watchdog.timer` |
+| `lifecycle-smoke.service.example` | `$UNIT_PREFIX-smoke.service` only when smoke is selected |
+| `lifecycle-smoke.timer.example` | `$UNIT_PREFIX-smoke.timer` only when smoke is selected |
+
+Replace the path placeholders with the approved absolute locations. Refuse
+paths with control characters. Use a fixed Python executable, the directory
+containing `lifecycle/` and the appropriate private config. For the upgrade
+variant also supply the private installed launcher, versions directory and
+first install from the [upgrade setup](docs/quickstart.md#upgrading).
+Keep the watchdog and smoke on fixed approved installs with their own config.
+Use the same prefix in both timer filenames and their `__UNIT_PREFIX__` values.
+
+- In `ExecStart`, keep each placeholder's double quotes. Within them replace
+  each backslash with two backslashes, double quotes with `\"`, percent signs
+  with `%%` and dollar signs with `$$`. Spaces stay inside the quotes. The
+  fixed `/usr/bin/env --` in the direct units passes the resulting absolute
+  Python path and arguments through with the inherited environment.
+- In `WorkingDirectory`, use the raw absolute directory without surrounding
+  quotes. Double percent signs only. Leave spaces, dollar signs, quotes and
+  backslashes literal. If the last component ends in whitespace or a backslash,
+  use a trailing slash so systemd keeps those bytes.
+- No unit instructions or environment entries should contain credential bytes.
+  Keep private config and App keys under their owner-only paths. The user
+  manager does not start an interactive shell. Check the necessary tool paths
+  in that context and keep the user journal output private.
+
+Run these steps as the owner while signed in as the lifecycle service user.
+Stop on a rendering or verification error. If these unit names already exist,
+use a different prefix or make an owner-approved replacement while stopped.
+
+```sh
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+(umask 077 && mkdir -p "$UNIT_DIR")
+chmod 600 "$RENDERED_UNITS/$UNIT_PREFIX.service" \
+  "$RENDERED_UNITS/$UNIT_PREFIX-watchdog.service" \
+  "$RENDERED_UNITS/$UNIT_PREFIX-watchdog.timer"
+systemd-analyze --user verify "$RENDERED_UNITS/$UNIT_PREFIX.service" \
+  "$RENDERED_UNITS/$UNIT_PREFIX-watchdog.service" \
+  "$RENDERED_UNITS/$UNIT_PREFIX-watchdog.timer"
+install -m 600 "$RENDERED_UNITS/$UNIT_PREFIX.service" \
+  "$RENDERED_UNITS/$UNIT_PREFIX-watchdog.service" \
+  "$RENDERED_UNITS/$UNIT_PREFIX-watchdog.timer" "$UNIT_DIR/"
+systemctl --user daemon-reload
+systemctl --user enable --now "$UNIT_PREFIX.service" "$UNIT_PREFIX-watchdog.timer"
+```
+
+For selected smoke, apply the same `chmod 600`, verification and install steps
+to its service and timer, reload the user manager and enable only the smoke
+timer with `systemctl --user enable --now "$UNIT_PREFIX-smoke.timer"`. Inspect
+the user journal and confirm a fresh lifecycle heartbeat. Before
+an intentional lifecycle stop, stop the watchdog timer first.
+
+```sh
+systemctl --user stop "$UNIT_PREFIX-watchdog.timer"
+systemctl --user stop "$UNIT_PREFIX.service"
+```
+
+The watchdog starts once when its timer activates and then on a monotonic
+60-second schedule. The same oneshot unit cannot overlap itself.
+`Persistent=false` does not handle sleep. The watchdog's own wall-clock gap
+rule grants a grace period after resume. Measure the longest awake interval
+between watchdog runs on the target, including timer accuracy and start delay.
+Set `heartbeat_alert_seconds` above that measured interval. The nominal
+60-second interval plus one-second accuracy does not bound the start delay.
+
+To run without a login session, the owner can enable lingering for the
+lifecycle user with `loginctl enable-linger "$(id -un)"`. The command may
+require an administrator.
+
+For WSL2, use a supported WSL version (0.67.6 or later), set `systemd=true` in
+the `[boot]` section of `/etc/wsl.conf` and restart WSL with `wsl --shutdown`
+from Windows. Systemd services do not keep a WSL instance running.
+[Microsoft WSL systemd setup](https://learn.microsoft.com/en-us/windows/wsl/systemd)
 
 ## Separate build user (runner, pool, lifecycle and smoke only)
 

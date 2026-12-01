@@ -1,0 +1,13 @@
+[Unit]
+Description=Agentic lifecycle smoke timer
+
+[Timer]
+OnActiveSec=1s
+OnUnitActiveSec=300
+AccuracySec=1s
+WakeSystem=false
+Persistent=false
+Unit=__UNIT_PREFIX__-smoke.service
+
+[Install]
+WantedBy=timers.target

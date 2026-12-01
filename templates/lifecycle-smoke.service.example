@@ -1,0 +1,8 @@
+[Unit]
+Description=Agentic lifecycle smoke
+
+[Service]
+Type=oneshot
+UMask=0077
+WorkingDirectory=__KIT_DIRECTORY__
+ExecStart=/usr/bin/env -- "__ABSOLUTE_PYTHON__" -m lifecycle.service --config "__PRIVATE_CONFIG__" smoke-watch

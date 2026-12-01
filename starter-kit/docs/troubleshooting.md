@@ -209,9 +209,11 @@ private responses or logs into an issue.
 
 Run `serve` under the supplied `lifecycle-serve.plist.example` launchd template
 with `KeepAlive`, as described in the [lifecycle guide](https://github.com/akhilvis-oss/agentic-delivery-team/blob/v0.6.0/docs/v04-lifecycle-digest.md#optional-owner-run-macos-login-setup).
-It restarts the process after unexpected errors. The kit does not install it.
-A framework service can instead opt into the upgrade launcher and
-`lifecycle-serve-upgrade.plist.example`; release-tag upgrades are not yet supported.
+On Linux or WSL2 use the systemd user units from the Linux setup in your installed
+release's `INSTALL.md`. Each supervisor restarts the service after unexpected
+errors. The owner installs and enables the supervisor.
+A framework service can instead opt into the upgrade launcher with the matching
+upgrade plist or systemd service variant. Release-tag upgrades are not yet supported.
 An adopting project can use that launcher with paired `framework_repository` and
 `framework_runner` settings to follow public framework `main`, while its owner
 maintains copied workflows, guard, gate and rules by hand (see
@@ -225,8 +227,8 @@ minutes have passed since `pending_since`, even if polls keep failing or the
 process hangs in a way that lets the timer thread run. An empty `pending_since`
 gets ten minutes from timer startup. Confirmation cancels the timer only after
 the atomic switch write, before claims or jobs. The exit writes no
-`service-error.json`; launchd's `KeepAlive` restarts the launcher, which rolls
-back and records "Rolled back from <commit>: did not confirm".
+`service-error.json`. launchd's `KeepAlive` or the systemd upgrade unit restarts
+the launcher, which rolls back and records "Rolled back from <commit>: did not confirm".
 A GitHub outage of ten minutes or more straight after upgrading also rolls back
 and refuses a good commit; investigate, then retry it with `upgrade-clear`.
 Hangs before the timer starts (including the first poll's validation, state

@@ -1,0 +1,14 @@
+[Unit]
+Description=Agentic lifecycle
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=__KIT_DIRECTORY__
+ExecStart=/usr/bin/env -- "__ABSOLUTE_PYTHON__" -m lifecycle.service --config "__PRIVATE_CONFIG__" serve
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=default.target
