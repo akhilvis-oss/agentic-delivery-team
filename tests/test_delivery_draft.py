@@ -172,16 +172,16 @@ def test_requirement_ids_stop_without_publication(drafting, monkeypatch, section
 
 
 @pytest.mark.parametrize("allowed", [None, ["REQ-1", "REQ-2", "REQ-3"]])
-@pytest.mark.parametrize("heading", ["##", "###"])
-def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypatch, allowed, heading):
+@pytest.mark.parametrize("heading,newline", [("##", "\n"), ("###", "\n"), ("###", "\r\n")])
+def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypatch, allowed, heading, newline):
     case, state = drafting
     config, path, job, client = case
     state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": allowed}
     # The three-heading issue-form variant keeps both sections at the same level.
-    set_story(case, monkeypatch,
-              f"~~~~markdown\n{heading} Requirement IDs\n- AC-1: REQ-999\n~~~~\n\n"
-              f"{heading} Requirement IDs\n- AC-2: REQ-2 REQ-3\n- AC-1: REQ-1, REQ-2",
-              story=STORY.replace("## ", heading + " "))
+    section = (f"~~~~markdown\n{heading} Requirement IDs\n- AC-1: REQ-999\n~~~~\n\n"
+               f"{heading} Requirement IDs\n- AC-2: REQ-2 REQ-3\n- AC-1: REQ-1, REQ-2")
+    set_story(case, monkeypatch, section.replace("\n", newline),
+              story=STORY.replace("## ", heading + " ").replace("\n", newline))
     job["review"]["summary"] = "## Requirement IDs\n- AC-1: REQ-999"
     job["review_history"][-1]["result"] = deepcopy(job["review"])
     runner.save_job(config, path, job)
@@ -225,7 +225,7 @@ def test_fenced_heading_cannot_omit_criterion_from_delivery(drafting, monkeypatc
 
     advance(case)
 
-    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert job["integration"]["reason"] == "story_criteria_unreadable"
     assert not client.pushed and not client.writes and client.pr is None
 
 

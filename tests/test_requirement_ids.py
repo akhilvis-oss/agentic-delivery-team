@@ -52,7 +52,8 @@ def test_invalid_requirements_stop_before_any_agent(gate_base, monkeypatch, sect
 
     job = runner.read(path)
     assert job["status"] == "blocked"
-    assert job["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
+    reason = "story_criteria_unreadable" if section.startswith("###") else "requirement_ids_invalid"
+    assert job["blocked_reason"] == runner.block_reason(reason)
     assert job["round"] == 0
 
 
@@ -81,7 +82,7 @@ def test_fenced_heading_in_acceptance_criteria_stops_before_any_agent(gate_base,
 
     job = runner.read(path)
     assert job["status"] == "blocked"
-    assert job["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
+    assert job["blocked_reason"] == runner.block_reason("story_criteria_unreadable")
     assert job["round"] == 0
 
 

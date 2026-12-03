@@ -2024,26 +2024,38 @@ def begin_system_retry(job, resume):
         job.pop("retry", None)
 
 
-def story_requirements_valid(config, job, assignment):
+def story_preflight_reason(config, job, assignment):
     integration = integration_api()
     base = job.get("review_base") or job["base_commit"]
     try:
         raw = trusted_git(config, "show", f"{base}:.github/review-gate.json")
         gate = integration.load_gate()
         rules = integration.load_rules(raw, gate)
-        if rules.get("requirement_ids") is None:
-            return True
-        ranges = integration.requirement_ranges(gate, rules)
     except Exception:
         # Delivery validates against the target's rules even when this base is unreadable.
-        return True
+        rules = {}
+    mode = config.get("integration")
+    needs_ids = rules.get("requirement_ids") is not None
+    if not (needs_ids or isinstance(mode, dict) and mode.get("enabled") is True):
+        return None
     story = assignment["task_text"]
-    visible = integration.story_without_fences(story)
+    fences = integration.story_without_fences(story)
     try:
-        mapping = integration.requirement_mapping(story, visible, gate, rules, ranges)
-        return mapping is not None or integration.story_tier(visible) != "control-critical"
-    except integration.DraftRefused:
-        return False
+        _, criteria_ids = integration.criteria(story, fences=fences)
+    except integration.DraftRefused as exc:
+        return exc.reason
+    if needs_ids:
+        try:
+            ranges = integration.requirement_ranges(gate, rules)
+        except Exception:
+            return None
+        try:
+            mapping = integration.requirement_mapping(fences[0], gate, rules, ranges, criteria_ids)
+        except integration.DraftRefused as exc:
+            return exc.reason
+        if mapping is None and integration.story_tier(fences[0]) == "control-critical":
+            return "requirement_ids_invalid"
+    return None
 
 
 def run_once(config, state=None, client=None, *, task_id=None):
@@ -2138,10 +2150,11 @@ def run_once(config, state=None, client=None, *, task_id=None):
             if not resume and (git(config, "branch", "--show-current") != config["branch"]
                     or git(config, "rev-parse", "HEAD") != expected):
                 raise Blocked("Branch or HEAD changed since enqueue")
-            if (not resume and assignment["kind"] == "work"
-                    and not story_requirements_valid(config, job, assignment)):
-                prerequisite = "requirement_ids_invalid"
-                raise Blocked(block_reason(prerequisite)["reason"])
+            if not resume and assignment["kind"] == "work":
+                story_stop = story_preflight_reason(config, job, assignment)
+                if story_stop:
+                    prerequisite = story_stop
+                    raise Blocked(block_reason(prerequisite)["reason"])
             prerequisite = "command_preflight"
             verification_commands(config)
             prerequisite = "agent_compatibility"
