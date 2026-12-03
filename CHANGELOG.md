@@ -54,6 +54,7 @@ All notable changes, newest first. Versions follow semantic versioning; while th
 
 ## Unreleased (v0.7.1)
 - **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.
+- **Test tooling (#304):** upgraded pytest to 9.2.0, which includes the fix for CVE-2025-71176.
 
 ## v0.6.0 (2026-11-27): Approve and walk away, installed by your own agent
 - **Install and upgrade by your own coding agent:**

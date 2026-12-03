@@ -531,7 +531,10 @@ def test_linux_key_no_symlinks_in_walk(linux_key, ancestor):
 ])
 def test_key_ancestor_rules_with_mock_os_facts(monkeypatch, uid, mode, git, expected):
     monkeypatch.setattr(auth.os, "geteuid", lambda: 123)
-    monkeypatch.setattr(auth.os, "fstat", lambda fd: SimpleNamespace(st_uid=uid, st_mode=mode))
+    real_fstat = auth.os.fstat
+    # pytest's output capture needs the real stat result for its own descriptors.
+    monkeypatch.setattr(auth.os, "fstat", lambda fd: SimpleNamespace(st_uid=uid, st_mode=mode)
+                        if fd == 99 else real_fstat(fd))
     def entry(path, **kwargs):
         assert path == ".git" and kwargs == {"dir_fd": 99, "follow_symlinks": False}
         if not git:
