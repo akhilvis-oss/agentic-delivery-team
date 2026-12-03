@@ -216,7 +216,7 @@ def load_config(path, *, local=True):
             "upgrade",
             "system_retry_minutes",
         }
-        if not set(cfg) <= local_fields:
+        if not set(cfg) <= local_fields | {"digest_config"}:
             raise ValueError("Public policy fields belong in the policy file")
         policy = read(cfg["policy_file"])
         if set(policy) & local_fields:
