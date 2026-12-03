@@ -53,6 +53,7 @@ All notable changes, newest first. Versions follow semantic versioning; while th
   - **`AGENTS.md`** is validated whenever the review gate is on (#266).
 
 ## Unreleased (v0.7.1)
+- **Split lifecycle config (#285):** put `digest_config` in the private config. The public policy still accepts it for compatibility, and the private value wins if both files set it. Older installs refuse the private setting. Moving an existing public value is optional. Once every command that reads the private lifecycle config runs v0.7.1 or later (the service, watchdog, agent pool or runner, and any scheduled `digest.standup`), the launcher's first install is also v0.7.1 or later, and no upgrade is pending, the owner can move the value to the private config and restart the service.
 - **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.
 
 ## v0.6.0 (2026-11-27): Approve and walk away, installed by your own agent
