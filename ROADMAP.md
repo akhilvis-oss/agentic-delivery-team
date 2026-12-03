@@ -51,7 +51,6 @@ See the [changelog](CHANGELOG.md).
 ## Next: v0.7.1 follow-ups
 - **Requirement IDs in runner PRs** ([#295](https://github.com/akhilvis-oss/agentic-delivery-team/issues/295)): control-critical stories carry the IDs declared in the approved story.
 - **Security and housekeeping:**
-  - upgrade pytest past CVE-2025-71176;
   - SPDX licence headers on framework files;
   - stale rejections never override a newer approval ([#279](https://github.com/akhilvis-oss/agentic-delivery-team/issues/279));
   - `digest_config` in split configs ([#285](https://github.com/akhilvis-oss/agentic-delivery-team/issues/285)).
