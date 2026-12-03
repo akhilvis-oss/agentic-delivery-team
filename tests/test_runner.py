@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -23,7 +24,17 @@ def agent_config(executable):
     agent = runner.read(ROOT / "runner/config.example.json")["agent"]
     agent["command"][0] = executable
     agent["version_command"][0] = executable
+    agent["version_pattern"] = "codex-cli " + re.escape(CLI_VERSION)
     return agent
+
+
+def test_runner_and_pool_examples_use_version_placeholder():
+    runner_example = runner.read(ROOT / "runner/config.example.json")
+    pool_example = runner.read(ROOT / "runner/pool.example.json")
+    placeholder = "<ACCEPTED_AGENT_VERSION_REGEX>"
+    assert runner_example["agent"]["version_pattern"] == placeholder
+    assert pool_example["slots"]
+    assert all(slot["agent"]["version_pattern"] == placeholder for slot in pool_example["slots"])
 
 
 def use_fake(cfg, state, source):

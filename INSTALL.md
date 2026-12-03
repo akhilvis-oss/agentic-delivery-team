@@ -4,7 +4,7 @@
   only `review_gate` on. This path uses zero GitHub Apps, agent CLIs or background
   services. Private repositories use Actions minutes. On a private repository on GitHub
   Free, the gate runs but cannot block merges.
-- **[Full lifecycle and runner (macOS)](#3-enable-only-the-owners-selected-features).**
+- **[Full lifecycle and runner (macOS)](#3-turn-on-the-owners-selected-features).**
   Follow the same repository steps, then set up the GitHub Apps, an installed coding
   agent and the local service. Budget for agent usage and Actions minutes on private
   repositories. The same private-repository plan rules apply.
@@ -140,7 +140,7 @@ project evidence differ. `LICENSE` is a framework source carried as `LICENSE.age
 MIT notice with the copied code and never overwrite the project's own licence. `kit_only` entries belong to the kit, not the adopter. `private` and
 `settings` entries are handled in the next step, not committed to the adopter.
 
-## 3. Enable only the owner's selected features
+## 3. Turn on the owner's selected features
 
 - **Review gate:** the owner merges the PR that installs the kit. On public repositories,
   the owner imports the manifest's Actions policy under **Settings → Actions → Policies**.
@@ -154,10 +154,11 @@ MIT notice with the copied code and never overwrite the project's own licence. `
   owner-controlled private state/config directory (0700, files 0600). Include every
   `private` source. Create the main and continuation configurations from `runner/config.example.json`
   and a profile from `runner/profile.example.json`; the owner supplies the actual agent
-  executable, version check, model names, test commands and private paths. Install the
-  agent CLI in a fixed location that does not update itself, such as a pinned package
-  in a dedicated prefix. When you upgrade the CLI, update `version_pattern` and run
-  the documented compatibility check. Configure a dedicated agent sign-in. Set up the separate build user and scratch
+  executable, model names, test commands and private paths. Follow
+  [Set up your coding agent](docs/task-runner.md#set-up-your-coding-agent). Fill
+  `<ACCEPTED_AGENT_VERSION_REGEX>` in the private configs from the confirmed
+  executable's `--version` output, escaped and anchored. Do not post that output
+  anywhere. Set up the separate build user and scratch
   directory below for required tests; the lifecycle service keeps its App keys
   under the key user. Follow `docs/task-runner.md` and
   `docs/agent-pool.md` at this same tag; stop for an unsupported setup.
