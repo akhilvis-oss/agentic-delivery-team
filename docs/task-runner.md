@@ -74,10 +74,7 @@ IDs are unique lowercase letters/digits/hyphen/underscore, at most 80 characters
 
 Any agent can be configured if it can run non-interactively in a given folder, accept a prompt file or stdin, write a final JSON answer to a runner-named file, and exit nonzero on failure. A phase succeeds only after **zero process exit, a final answer passing the runner's complete schema, and the existing Git checks**. The runner saves stdout/stderr as private opaque logs; extra text, unknown events, or missing event streams never determine success. There are no per-agent parsers or code paths. Each job records `agent-file-v1` and the full matched version output.
 
-Install each agent CLI in a fixed location that does not update itself, for example
-a pinned package version in a dedicated prefix, and point the runner's `command`
-at that executable. When you upgrade the CLI on purpose, change `version_pattern`
-to match and perform the documented compatibility verification.
+Follow [Set up your coding agent](#set-up-your-coding-agent) before assigning work.
 
 The `agent` object contains:
 
@@ -91,13 +88,24 @@ The `agent` object contains:
 
 Command/flag placeholders are `{worktree}`, `{agent_home}`, `{model}`, `{prompt_file}`, `{output_file}`, and `{schema_file}`. Version/environment templates accept only `{worktree}` and `{agent_home}`. Formatting, conversion, attribute access and unknown placeholders are rejected. Arguments stay separate even with spaces or shell metacharacters. Literal braces must be doubled. Stdin always contains the prompt; a file-based agent may use `{prompt_file}` instead. The prompt also names the final-answer and schema files, so agents without native schema flags can still implement the contract. The runner validates independently.
 
-`runner/config.example.json` ships a Codex definition using `exec`, stdin, `--output-schema`, `--output-last-message`, automatic worker approval review and read-only reviewer flags. Its version pattern accepts only **codex-cli 0.164.0-alpha.11.1**, preserving the prior compatibility envelope; this is not an expansion of the accepted CLI range. No model identifier is supplied by the kit. Other agents require locally configured commands/permissions/version patterns and their own verification; no compatibility with an untested agent is claimed.
+`runner/config.example.json` ships a Codex definition using `exec`, stdin, `--output-schema`, `--output-last-message`, automatic worker approval review and read-only reviewer flags. No model identifier is supplied by the kit. Other agents require locally configured commands, permissions and verification.
+
+### Set up your coding agent
+
+1. Install the CLI at a fixed path that does not update itself, such as a pinned package in a dedicated prefix. Confirm the executable with the owner and use its absolute path in `command` and `version_command`.
+2. Sign in under the dedicated private `agent_home`. Set the worker and reviewer model names for your installation.
+3. Replace `<ACCEPTED_AGENT_VERSION_REGEX>` in the private config with a regex from the confirmed executable's entire stripped `--version` output. Escape metacharacters, anchor the pattern and encode it as a JSON string. Keep the output private. An unfilled placeholder stops the first story with `prerequisite_failed` before any model call.
+4. Run the [compatibility check](#upgrading-your-coding-agent) before real work. The runner needs the [agent contract](#agent-contract-and-configuration); Codex's `exec --output-schema --output-last-message` is one way to meet it.
 
 ### Migration and CLI upgrades
 
 Stop the runner and reconcile any active/interrupted job before updating. Replace old `codex_bin`/`codex_home` settings with `agent` and `agent_home` from the example, populate private executable paths and model/identity placeholders, remove `worker_thread_id`, and remove or set `worker_start: new`. Legacy configurations are rejected rather than silently reinterpreted. Do not delete job/receipt records; old managed-thread files are simply unused. This configuration migration and removal of resume/fork are approved scope for #18.
 
-Whenever the agent CLI version changes, first review its official flags and failure/output contract, then run **one throwaway live job and independently inspect its review, runner-made commit, final job JSON and receipt before resuming real work**. Use private state/home outside the disposable repo, GitHub receipts off, no launchd and no other projects/services. Require `ready_for_integration` and a reviewer verdict; capture evidence and delete the disposable data. A version regex match or synthetic tests alone are insufficient. Version-policy evolution remains follow-up #15.
+#### Upgrading your coding agent
+
+The runner stops with `prerequisite_failed` when the CLI version changes. The owner authorizes the upgrade. Review the new version's official flags and failure/output contract first, then re-pin `version_pattern`.
+
+For the compatibility check, run **one throwaway live job** and independently inspect its review, runner-made commit, final job JSON and receipt. Use private state and agent home outside the disposable repository, turn GitHub receipts off, and use no background service or other projects. Require `ready_for_integration` and a reviewer verdict. Capture evidence and delete the disposable data. An already configured [live smoke test](smoke-test.md) may replace the throwaway job. A version regex match or synthetic tests alone are insufficient. The owner checks the result before real work resumes. Version-policy evolution remains follow-up #15.
 
 ## Safety, recovery and limits
 

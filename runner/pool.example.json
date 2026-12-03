@@ -35,7 +35,7 @@
           "<ABSOLUTE_CODEX_CLI_EXECUTABLE>",
           "--version"
         ],
-        "version_pattern": "codex-cli 0\\.164\\.0-alpha\\.11\\.1",
+        "version_pattern": "<ACCEPTED_AGENT_VERSION_REGEX>",
         "worker_flags": [
           "--approve-for-me"
         ],
@@ -83,7 +83,7 @@
           "<ABSOLUTE_CODEX_CLI_EXECUTABLE>",
           "--version"
         ],
-        "version_pattern": "codex-cli 0\\.164\\.0-alpha\\.11\\.1",
+        "version_pattern": "<ACCEPTED_AGENT_VERSION_REGEX>",
         "worker_flags": [
           "--approve-for-me"
         ],

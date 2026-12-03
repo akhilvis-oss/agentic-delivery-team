@@ -5,7 +5,9 @@ story has a dedicated feature branch, registered worktree, runner config and sta
 Pool mode accepts any command-line agent implementing the runner's version and
 structured-result contract. Lead-and-team uses the same engine: the lead builds
 some stories, delegates others, reviews delegated work, and receives independent
-review from another slot for its own work. Pool and lead-and-team were [live-tested with two Codex slots](agent-pool-live-trial.md);
+review from another slot for its own work. The pool accepts any number of slots
+and runs up to `max_concurrency` of them at once. Pool and lead-and-team were
+[live-tested with two Codex slots](agent-pool-live-trial.md);
 other vendors are supported by configuration, not a compatibility claim.
 
 **Lifecycle refresh:** after an owner-authorized correction round, main changes invalidate integration evidence locally without publishing a false execution failure. The existing lifecycle admission guard still runs before rebasing queued work, immediately before refreshed review and before publishing its result. Real-policy integration tests cover queued replacements, repeated completed refreshes and revoked admission. This conditional path was tested with a synthetic GitHub transport, not live App credentials.
@@ -46,10 +48,7 @@ version patterns and genuinely read-only reviewer flags for your CLI. Every phas
 starts a fresh process; no session files, resume or fork are used. A slot is a local
 execution resource, not proof of a separate human account or model independence.
 
-Install each agent CLI in a fixed location that does not update itself, for example
-a pinned package version in a dedicated prefix, and point the runner's `command`
-at that executable. When you upgrade the CLI on purpose, change `version_pattern`
-to match and perform the documented compatibility verification.
+Follow [Set up your coding agent](task-runner.md#set-up-your-coding-agent) for each slot.
 
 For unattended Codex automation, prefer API keys with owner-controlled provider
 spending limits. The [official authentication documentation](https://learn.chatgpt.com/docs/auth?surface=cli)
