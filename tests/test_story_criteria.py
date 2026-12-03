@@ -66,6 +66,20 @@ def test_legacy_body_uses_criteria_stop(drafting, monkeypatch, story):  # noqa: 
                              config["integration"], "synthetic-receipt")
 
 
+def test_unpushed_legacy_delivery_checks_criteria_without_redrafting(drafting, monkeypatch):  # noqa: F811
+    case, state = drafting
+    config, path, job, client = case
+    set_story(case, monkeypatch, "## Notes\nApproved.", story=with_sample("---"))
+    job["integration"] = {"stage": "new"}
+    runner.save_job(config, path, job)
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "story_criteria_unreadable"
+    assert not client.pushed and not client.writes and client.pr is None
+    assert not state["reads"]
+
+
 @pytest.mark.parametrize("tier", integration.TIERS)
 def test_fenced_criteria_stop_before_any_delivery_write(drafting, monkeypatch, tier):  # noqa: F811
     case, state = drafting

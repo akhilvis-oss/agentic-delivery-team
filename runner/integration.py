@@ -754,7 +754,10 @@ def advance(runner, config, path, job, client=None):
             delivery.pop("draft_pending", None)
             persist()
         opts = {**opts, "declared_tier": delivery.get("chosen_tier", opts["declared_tier"])}
+        legacy_criteria = None
         if delivery["stage"] == "new":
+            if "draft" not in delivery:
+                legacy_criteria = criteria(job["assignment"]["task_text"])
             write("push", lambda: client.push(runner, config, job["head_commit"]))
             delivery["stage"] = "pushed"
             persist()
@@ -769,7 +772,8 @@ def advance(runner, config, path, job, client=None):
                 _, delivery["body"] = draft(runner, config, job, cfg, opts, client,
                                              posted["html_url"], saved=delivery["draft"])
             else:
-                delivery["body"] = body_for(runner, config, job, cfg, opts, posted["html_url"])
+                delivery["body"] = body_for(runner, config, job, cfg, opts, posted["html_url"],
+                                            story_criteria=legacy_criteria)
             # Persist body before creating; never regenerate from mutable config.
             delivery["stage"] = "receipted"
             persist()
