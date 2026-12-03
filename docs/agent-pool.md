@@ -5,7 +5,7 @@ story has a dedicated feature branch, registered worktree, runner config and sta
 Pool mode accepts any command-line agent implementing the runner's version and
 structured-result contract. Lead-and-team uses the same engine: the lead builds
 some stories, delegates others, reviews delegated work, and receives independent
-review from another slot for its own work. The pool accepts any number of slots
+review from another slot for its own work. The pool accepts 1–32 configured slots
 and runs up to `max_concurrency` of them at once. Pool and lead-and-team were
 [live-tested with two Codex slots](agent-pool-live-trial.md);
 other vendors are supported by configuration, not a compatibility claim.
