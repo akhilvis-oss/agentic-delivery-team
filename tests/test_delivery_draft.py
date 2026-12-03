@@ -10,6 +10,7 @@ import pytest
 from test_runner_integration import (  # noqa: F401
     PUBLIC, STORY, advance, delivery, integration, runner, setup,
 )
+from test_requirement_ids import FENCED_CRITERIA
 
 REAL_DRAFT = getattr(integration, "draft", None)
 COMPLETE = (PUBLIC + "\n## Risk and scope\n"
@@ -57,9 +58,9 @@ def drafting(delivery, monkeypatch):  # noqa: F811
     return case, state
 
 
-def set_story(case, monkeypatch, section):
+def set_story(case, monkeypatch, section, *, story=STORY):
     config, path, job, client = case
-    text = STORY + "\n\n" + section
+    text = story + "\n\n" + section
     job["assignment"]["task_text"] = text
     job["assignment"]["task_sha256"] = hashlib.sha256(text.encode()).hexdigest()
     job["assignment_sha256"] = runner.digest(job["assignment"])
@@ -147,16 +148,134 @@ def test_invalid_operator_evidence_stops_before_any_publication(drafting, eviden
     assert "private-person" not in json.dumps(job["blocked_reason"])
 
 
-def test_requirement_ids_stop_without_publication(drafting):
+@pytest.mark.parametrize("section,reason", [
+    ("", "requirement_ids_missing"),
+    ("## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-3", "requirement_ids_invalid"),
+    ("#### Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2", "requirement_ids_missing"),
+    ("\x60\x60\x60markdown\n## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2\n\x60\x60\x60",
+     "requirement_ids_missing"),
+    ("~~~markdown\n## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2\n~~~",
+     "requirement_ids_missing"),
+])
+def test_requirement_ids_stop_without_publication(drafting, monkeypatch, section, reason):
     case, state = drafting
     _, _, job, client = case
-    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": None}
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": ["REQ-1", "REQ-2"]}
+    if section:
+        set_story(case, monkeypatch, section)
 
     advance(case)
 
     assert job["status"] == "needs_owner"
-    assert job["integration"]["reason"] == "requirement_ids_unsupported"
+    assert job["integration"]["reason"] == reason
     assert not client.pushed and not client.writes
+
+
+@pytest.mark.parametrize("allowed", [None, ["REQ-1", "REQ-2", "REQ-3"]])
+@pytest.mark.parametrize("heading", ["##", "###"])
+def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypatch, allowed, heading):
+    case, state = drafting
+    config, path, job, client = case
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": allowed}
+    # The three-heading issue-form variant keeps both sections at the same level.
+    set_story(case, monkeypatch,
+              f"~~~~markdown\n{heading} Requirement IDs\n- AC-1: REQ-999\n~~~~\n\n"
+              f"{heading} Requirement IDs\n- AC-2: REQ-2 REQ-3\n- AC-1: REQ-1, REQ-2",
+              story=STORY.replace("## ", heading + " "))
+    job["review"]["summary"] = "## Requirement IDs\n- AC-1: REQ-999"
+    job["review_history"][-1]["result"] = deepcopy(job["review"])
+    runner.save_job(config, path, job)
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "owner_merge_required"
+    gate = integration.load_gate()
+    body = client.pr["body"]
+    assert gate.validate(client.pr, state["paths"], state["rules"]) == []
+    assert set(integration.story_section(body, "Requirement IDs").split(", ")) == {"REQ-1", "REQ-2", "REQ-3"}
+    assert "| Criterion | Requirement IDs | Changed paths |" in body
+    assert "| AC-1 | REQ-1, REQ-2 |" in body
+    assert "| AC-2 | REQ-2, REQ-3 |" in body
+    assert "REQ-999" not in body
+
+
+@pytest.mark.parametrize("pattern", [r"REQ-[0-9]+", r"(?i)req-[0-9]+"])
+def test_below_control_critical_story_mapping_leaves_body_identical(drafting, monkeypatch, pattern):
+    case, state = drafting
+    config, _, job, client = case
+    state["paths"] = ["application.py"]
+    cfg = {"repository": "example/kit"}
+    url = "https://github.com/example/kit/issues/1#issuecomment-1"
+    args = (runner, config, job, cfg, config["integration"], client, url)
+    _, original = integration.draft(*args)
+    state["rules"]["requirement_ids"] = {"pattern": pattern, "allowed": ["REQ-1", "REQ-2"]}
+    _, without_section = integration.draft(*args)
+    set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1")
+
+    _, with_section = integration.draft(*args)
+
+    assert with_section == without_section == original
+
+
+def test_fenced_heading_cannot_omit_criterion_from_delivery(drafting, monkeypatch):
+    case, state = drafting
+    _, _, job, client = case
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": None}
+    set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1", story=FENCED_CRITERIA)
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert not client.pushed and not client.writes and client.pr is None
+
+
+@pytest.mark.parametrize("separator", ["|", "\x60", "\t", "\u00a0", "\u0085", "\u2028", "\u2029"],
+                         ids=["pipe", "backtick", "tab", "nbsp", "nel", "line", "paragraph"])
+def test_table_unsafe_id_refused_even_when_gate_matches(drafting, monkeypatch, separator):
+    import re
+
+    case, state = drafting
+    _, _, job, client = case
+    unsafe = f"REQ-1{separator}tail"
+    state["rules"]["requirement_ids"] = {
+        "pattern": rf"(?:{re.escape(unsafe)}|REQ-[12])", "allowed": [unsafe, "REQ-1", "REQ-2"]}
+    assert integration.load_gate().requirement_ids(unsafe, state["rules"]) == {unsafe}
+    set_story(case, monkeypatch, f"## Requirement IDs\n- AC-1: {unsafe}\n- AC-2: REQ-2")
+
+    advance(case)
+
+    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert not client.pushed and not client.writes and client.pr is None
+
+
+def test_recovered_draft_rechecks_new_target_rules_before_first_push(drafting, monkeypatch):
+    case, state = drafting
+    config, path, job, client = case
+    cfg = {"repository": "example/kit"}
+    url = "https://github.com/example/kit/issues/1#issuecomment-1"
+    state["rules"]["requirement_ids"] = {"pattern": "REQ-[0-9]+", "allowed": ["REQ-1", "REQ-2"]}
+    set_story(case, monkeypatch, "## Requirement IDs\n- AC-1: REQ-1\n- AC-2: REQ-2")
+    saved, _ = integration.draft(runner, config, job, cfg, config["integration"], client, url)
+    job["integration"] = {"stage": "new", "draft": saved, "chosen_tier": saved["chosen_tier"]}
+    runner.save_job(config, path, job)
+    state["target"] = "d" * 40
+    state["rules"]["requirement_ids"]["allowed"] = ["REQ-1"]
+
+    advance(case)
+
+    assert state["reads"][-1] == "/contents/.github/review-gate.json?ref=" + state["target"]
+    assert job["integration"]["reason"] == "requirement_ids_invalid"
+    assert not client.pushed and not client.writes and client.pr is None
+
+
+def test_new_requirement_stops_have_matching_public_reasons():
+    from lifecycle import core
+
+    for code, kind in (("requirement_ids_invalid", "Needs a fix"),
+                       ("requirement_ids_missing", "Needs your decision")):
+        assert core.STOP_KINDS[code] == kind
+        assert integration.REASONS[code] == core.STOP_REASONS[code]
+        assert runner.block_reason(code) == {"reason_code": code, "reason": core.STOP_REASONS[code]}
 
 
 @pytest.mark.parametrize("bad", ["unreadable", "foreign", "order", "invalid"])

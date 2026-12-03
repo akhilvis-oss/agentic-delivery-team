@@ -45,6 +45,7 @@ Coding agents build in hours what used to take weeks, so plan for that pace. The
 **Every story includes**
 - its roadmap **section**, **milestone** and **weight**;
 - numbered, testable **acceptance criteria**;
+- when `.github/review-gate.json` sets `requirement_ids`, a `## Requirement IDs` section (`###` in the issue form) at the same heading level as Acceptance criteria, with one `- AC-N: ID, ID` line per criterion using only allowed IDs without pipes, backticks or whitespace. Put fenced examples with headings outside Acceptance criteria;
 - **test scenarios**: the main path, edge cases and failure cases, with every acceptance criterion covered by at least one scenario;
 - which parts of the **critical regression set** must keep passing;
 - what is **out of scope**, and its **dependencies**, checked to exist;

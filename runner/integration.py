@@ -28,6 +28,8 @@ REASONS = {
     "stale_head": "The pull request or local head changed; a fresh review is required.",
     "pr_evidence_incomplete": "The pull request's review sections from the runner's public evidence are missing, repeated or not public-safe for the tier its changes need. Owner: fix the runner's public evidence, then re-approve to rebuild from the saved work.",
     "requirement_ids_unsupported": "This project's gate rules require requirement IDs, which runner pull requests don't support yet. Owner: set `requirement_ids` to null in the gate rules, then re-approve, or deliver this story by hand.",
+    "requirement_ids_invalid": "The story's Requirement IDs section doesn't match this project's gate rules: each criterion needs one line with explicit, allowed IDs. Owner: fix the section, then re-approve.",
+    "requirement_ids_missing": "This change needs control-critical review, and this project's gate requires requirement IDs, but the approved story has none. Owner: add a Requirement IDs section mapping each criterion (for example `- AC-1: ID`), then re-approve to rebuild from the saved work.",
     "gate_category_higher": "The trusted base rules require a higher review category than declared.",
     "required_check_failed": "A required check failed; inspect the pull request checks before correcting.",
     "merge_conditions_missing": "Merge evidence is missing or contradicted; owner reconciliation is required.",
@@ -229,25 +231,31 @@ def reviewed(runner, config, job):
         raise ValueError("Reviewed checkout changed") from None
 
 
-def story_section(text, title, *, trim=True):
+def story_headings(text, title):
+    return re.finditer(r"^(#{2,3})[ \t]+" + re.escape(title) + r"[ \t]*\r?$",
+                       text, re.M | re.I)
+
+
+def story_section(text, title, *, trim=True, heading_text=None):
     """Read a story section through the next peer/higher heading or separator.
 
     Issue forms use level-three headings; product stories use level two.
     Horizontal whitespace and an optional CR keep LF and CRLF boundaries alike.
     """
-    heading = re.search(r"^(#{2,3})[ \t]+" + re.escape(title) + r"[ \t]*\r?$",
-                        text, re.M | re.I)
+    headings = text if heading_text is None else heading_text
+    heading = next(story_headings(headings, title), None)
     if not heading:
         return None
-    section = re.split(r"(?m)^#{1," + str(len(heading[1])) + r"}[ \t]+|^---[ \t]*\r?$",
-                       text[heading.end():], maxsplit=1)[0]
+    boundary = re.compile(r"(?m)^#{1," + str(len(heading[1])) + r"}[ \t]+|^---[ \t]*\r?$")
+    following = boundary.search(headings, heading.end())
+    section = text[heading.end():following.start() if following else len(text)]
     return section.strip() if trim else section
 
 
-def criteria(text):
+def criteria(text, *, heading_text=None):
     # Preserve every criterion byte, including continuation lines. The immutable
     # owner-approved story, never a worker paraphrase, is the sole source.
-    section = story_section(text, "Acceptance criteria")
+    section = story_section(text, "Acceptance criteria", heading_text=heading_text)
     source = text if section is None else section
     match = re.search(r"(?m)^- AC-[1-9]\d*:", source)
     if not match:
@@ -261,6 +269,74 @@ def criteria(text):
     return block, ids
 
 
+def story_tier(text):
+    section = story_section(text, "Review tier")
+    return None if section is None else next(
+        (line.strip().lower() for line in section.splitlines() if line.strip()), "")
+
+
+def story_without_fences(text):
+    """Mask code blocks while keeping offsets for the original criterion text."""
+    visible, fence = [], ""
+    for line in text.split("\n"):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+        else:
+            visible.append(line)
+            continue
+        visible.append(re.sub(r"[^\r\n]", " ", line))
+    return "\n".join(visible)
+
+
+def requirement_ranges(gate, rules):
+    # A pattern can load successfully but fail inside the gate's expressions.
+    gate.requirement_ids("", rules)
+    pattern = rules["requirement_ids"]["pattern"]
+    return re.compile(rf"(?:{pattern})\s*(?:\.\.|[-–])\s*(?:(?:{pattern})|\d+)")
+
+
+def requirement_mapping(text, visible, gate, rules, ranges):
+    headings = list(story_headings(visible, "Requirement IDs"))
+    if not headings:
+        return None
+    ac_heading = next(story_headings(visible, "Acceptance criteria"), None)
+    invalid = DraftRefused("requirement_ids_invalid")
+    if len(headings) != 1 or not ac_heading or headings[0][1] != ac_heading[1]:
+        raise invalid
+    original_ac = story_section(text, "Acceptance criteria", trim=False, heading_text=visible)
+    visible_ac = story_section(visible, "Acceptance criteria", trim=False)
+    if any(visible_ac[match.start()] != "#" for match in re.finditer(r"(?m)^#", original_ac)):
+        raise invalid
+    try:
+        _, criteria_ids = criteria(text, heading_text=visible)
+    except ValueError:
+        raise invalid from None
+    settings = rules["requirement_ids"]
+    allowed = None if settings.get("allowed") is None else set(settings["allowed"])
+    mapping = {}
+    section = story_section(visible, "Requirement IDs", trim=False)
+    # Preserve Unicode whitespace in IDs until validation. Only LF and CRLF end rows.
+    for line in re.split(r"\r?\n", section):
+        if not line.startswith("- "):
+            continue
+        match = re.fullmatch(r"- (AC-[1-9]\d*):[ \t]*(.*)", line)
+        if not match or match[1] not in criteria_ids or match[1] in mapping:
+            raise invalid
+        ids = re.split(r"[ ,]+", match[2].strip(" ,"))
+        if (ranges.search(match[2])
+                or any(re.search(r"[|`\s]", item) or gate.requirement_ids(item, rules) != {item}
+                       or (allowed is not None and item not in allowed) for item in ids)):
+            raise invalid
+        mapping[match[1]] = ids
+    if mapping.keys() != set(criteria_ids):
+        raise invalid
+    return mapping
+
+
 def without_closing_keywords(text):
     return re.sub(
         r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?::\s*|\s+)"
@@ -269,9 +345,11 @@ def without_closing_keywords(text):
         "[keyword removed] ", text, flags=re.I)
 
 
-def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=False):
-    original, ids = criteria(job["assignment"]["task_text"])
-    decisions = story_section(job["assignment"]["task_text"], "Owner decisions")
+def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=False, requirements=None):
+    story = job["assignment"]["task_text"]
+    heading_text = story_without_fences(story) if requirements else None
+    original, ids = criteria(story, heading_text=heading_text)
+    decisions = story_section(story, "Owner decisions")
     original = without_closing_keywords(original)
     if decisions:
         decisions = without_closing_keywords(decisions)
@@ -299,11 +377,17 @@ def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=
     body += "".join(f"| {ac} | {receipt_url}; fresh review {job['review_session']} | PASS: reviewed on {head} |\n"
                     for ac in ids)
     if opts["declared_tier"] == "control-critical":
+        id_column = "| Requirement IDs " if requirements else ""
+        id_separator = "| --- " if requirements else ""
+        if requirements:
+            declared = dict.fromkeys(item for ac in ids for item in requirements[ac])
+            body += "\n## Requirement IDs\n" + ", ".join(declared) + "\n"
         body += ("\n## Acceptance and evidence matrix\n"
-                 "| Criterion | Changed paths | Commands and results | Evidence link | Maker state | Checker verdict |\n"
-                 "| --- | --- | --- | --- | --- | --- |\n")
-        body += "".join(f"| {ac} | Reviewed commit diff | Runner checks PASS | {receipt_url} | VERIFIED | PENDING |\n"
-                        for ac in ids)
+                 f"| Criterion {id_column}| Changed paths | Commands and results | Evidence link | Maker state | Checker verdict |\n"
+                 f"| --- {id_separator}| --- | --- | --- | --- | --- |\n")
+        for ac in ids:
+            mapped = f"| {', '.join(requirements[ac])} " if requirements else ""
+            body += f"| {ac} {mapped}| Reviewed commit diff | Runner checks PASS | {receipt_url} | VERIFIED | PENDING |\n"
         body += "\n## Independent Checker\nVerdict: PENDING\n"
     return body + "\n" + opts.get("public_evidence", "")
 
@@ -311,7 +395,7 @@ def body_for(runner, config, job, cfg, opts, receipt_url, *, invalid_story_tier=
 def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
     """Choose once from target rules, then validate fixed public evidence.
 
-    Persisted drafts keep their original rules and tier across publication stages.
+    After pushing, persisted drafts keep their original rules and tier.
     Existing deliveries without a draft retain their original configured tier.
     """
     gate = load_gate()
@@ -330,18 +414,25 @@ def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
             minimum, _, _ = gate.required_tiers(paths, rules)
         except Exception:
             raise DraftRefused("publication_failed") from None
-        section = story_section(job["assignment"]["task_text"], "Review tier")
-        value = next((line.strip().lower() for line in (section or "").splitlines()
-                      if line.strip()), "")
-        invalid = section is not None and value not in TIERS
+        value = story_tier(job["assignment"]["task_text"])
+        invalid = value is not None and value not in TIERS
         tier = max([opts["declared_tier"], minimum, *([value] if value in TIERS else [])],
                    key=TIERS.index)
         saved = {"chosen_tier": tier, "invalid_story_tier": invalid,
                  "target_sha": target_sha, "rules": rules, "changed_files": paths}
+    requirements = None
     if saved["chosen_tier"] == "control-critical" and saved["rules"].get("requirement_ids") is not None:
-        raise DraftRefused("requirement_ids_unsupported")
+        rules = saved["rules"]
+        try:
+            ranges = requirement_ranges(gate, rules)
+        except Exception:
+            raise DraftRefused("publication_failed") from None
+        story = job["assignment"]["task_text"]
+        requirements = requirement_mapping(story, story_without_fences(story), gate, rules, ranges)
+        if requirements is None:
+            raise DraftRefused("requirement_ids_missing")
     body = body_for(runner, config, job, cfg, {**opts, "declared_tier": saved["chosen_tier"]},
-                    receipt_url, invalid_story_tier=saved["invalid_story_tier"])
+                    receipt_url, invalid_story_tier=saved["invalid_story_tier"], requirements=requirements)
     errors = gate.validate({"body": body, "head": {"sha": job["head_commit"]},
                             "base": {"ref": cfg.get("base_branch", "main")}},
                            saved["changed_files"], saved["rules"])
@@ -380,13 +471,17 @@ def bound_pr(client, cfg, config, job, delivery):
     return pr
 
 
+def load_rules(raw, gate):
+    with tempfile.TemporaryDirectory(prefix="trusted-gate-") as scratch:
+        config_path = Path(scratch) / "review-gate.json"
+        config_path.write_bytes(raw)
+        return gate.load_config(config_path)
+
+
 def trusted_rules(client, cfg, target_sha, gate):
     # Config comes from the immutable target BASE, never the story checkout.
     encoded = client.request("GET", "/contents/.github/review-gate.json?ref=" + target_sha)
-    with tempfile.TemporaryDirectory(prefix="trusted-gate-") as scratch:
-        config_path = Path(scratch) / "review-gate.json"
-        config_path.write_bytes(base64.b64decode(encoded["content"], validate=False))
-        rules = gate.load_config(config_path)
+    rules = load_rules(base64.b64decode(encoded["content"], validate=False), gate)
     if rules["repo_url"] != "https://github.com/" + cfg["repository"] or rules["tiers"]["order"] != TIERS:
         raise ValueError("Unsupported trusted rules")
     return rules
@@ -633,12 +728,13 @@ def advance(runner, config, path, job, client=None):
             return
         if not delivery.get("pr"):
             authorize()
-        if delivery["stage"] == "new" and delivery.get("draft_pending"):
+        if delivery["stage"] == "new" and (delivery.get("draft_pending") or "draft" in delivery):
+            # A recovered pre-push draft can outlive its target's gate policy.
             saved, _ = draft(runner, config, job, cfg, opts, client,
                              "https://github.com/" + cfg["repository"] + "/issues/"
                              + str(job["github_number"]) + "#issuecomment-1")
             delivery.update(draft=saved, chosen_tier=saved["chosen_tier"])
-            delivery.pop("draft_pending")
+            delivery.pop("draft_pending", None)
             persist()
         opts = {**opts, "declared_tier": delivery.get("chosen_tier", opts["declared_tier"])}
         if delivery["stage"] == "new":

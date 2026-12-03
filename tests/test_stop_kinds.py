@@ -19,7 +19,7 @@ DECISION = {
     "story_approval", "clarification_unverified", "product_request_unclassified",
     "repository_evidence", "approved_scope_changed", "pr_closed_unmerged",
     "owner_requested_stop", "continuation_limit", "pr_open_reapproval",
-    "readiness_question", "dependency_closed_unmerged", "owner_withdrew",
+    "readiness_question", "dependency_closed_unmerged", "owner_withdrew", "requirement_ids_missing",
 }
 MERGE = {"owner_merge_required"}
 FIX = {
@@ -34,7 +34,7 @@ FIX = {
     "execution_failed", "publication_failed", "publication_uncertain", "stale_head",
     "gate_category_higher", "required_check_failed", "merge_conditions_missing",
     "auto_merge_disable_uncertain", "unexpected_error",
-    "pr_evidence_incomplete", "requirement_ids_unsupported",
+    "pr_evidence_incomplete", "requirement_ids_unsupported", "requirement_ids_invalid",
 }
 CHECKS = ("preflight", "build", "story_tests", "runner_checks", "prerequisite")
 WAITING = {f"worker_{check}_unavailable" for check in CHECKS} | {"agent_sign_in_failed", "agent_usage_limit"}
@@ -53,8 +53,8 @@ def test_every_stop_has_exactly_one_specified_kind():
     assert set(EXPECTED) == set(core.STOP_REASONS)
     assert core.STOP_KINDS == EXPECTED
     assert Counter(core.STOP_KINDS.values()) == {
-        "Needs your decision": 17, "Needs your merge": 1,
-        "Waiting on the system": 7, "Needs a fix": 87,
+        "Needs your decision": 18, "Needs your merge": 1,
+        "Waiting on the system": 7, "Needs a fix": 88,
     }
 
 

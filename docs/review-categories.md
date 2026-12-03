@@ -65,6 +65,14 @@ See [`templates/review-gate.example.json`](../templates/review-gate.example.json
 | `gate_paths` | Object with nonempty `code`, `config`, `workflows`, `tests` lists of installed file paths. Every listed file must classify as control-critical. Defaults match this kit; adopters should explicitly configure their own inventory. |
 | `tiers` | `order` (fixed), `default`, and `rules`: a list of `{tier, reason, patterns}` |
 
+For a runner-delivered control-critical PR with `requirement_ids` enabled, the
+approved story maps each criterion to allowed IDs, one line per criterion. The
+runner declares the combined IDs and uses a seven-column evidence matrix with an
+ID column. An invalid mapping stops the runner with `requirement_ids_invalid`.
+If the mapping is absent when control-critical delivery is required, it stops
+with `requirement_ids_missing` before pushing. See the story format and first-start
+checks in [Task runner](task-runner.md#opt-in-standalone-pr-delivery).
+
 An adopter can add a domain rule for its own core calculations. For a project
 with pricing logic, a rule in `tiers.rules` could look like this.
 
