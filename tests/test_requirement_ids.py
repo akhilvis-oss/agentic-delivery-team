@@ -3,6 +3,7 @@
 import base64
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -93,6 +94,29 @@ def test_fenced_tier_does_not_make_the_early_mapping_mandatory(gate_base, monkey
     runner.run_once(config, task_id="fenced-tier")
 
     assert runner.read(path)["status"] == "ready_for_integration"
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"], ids=["nel", "line", "paragraph"])
+def test_unicode_id_whitespace_stops_before_any_agent(gate_base, monkeypatch, separator):
+    config, rules_path, _, rules = gate_base
+    unsafe = f"REQ-1{separator}tail"
+    rules["requirement_ids"] = {
+        "pattern": rf"(?:{re.escape(unsafe)}|REQ-[12])",
+        "allowed": [unsafe, "REQ-1", "REQ-2"],
+    }
+    rules_path.write_text(json.dumps(rules))
+    runner.git(config, "add", ".github/review-gate.json")
+    commit(config)
+    story = STORY + f"\n\n## Requirement IDs\n- AC-1: {unsafe}\n- AC-2: REQ-2"
+    path = runner.enqueue(config, "unicode-id", story)
+    monkeypatch.setattr(runner, "execute", lambda *_: pytest.fail("unexpected agent session"))
+
+    runner.run_once(config, task_id="unicode-id")
+
+    job = runner.read(path)
+    assert job["status"] == "blocked"
+    assert job["blocked_reason"] == runner.block_reason("requirement_ids_invalid")
+    assert job["round"] == 0
 
 
 @pytest.mark.parametrize("case", ["missing-rules", "invalid-rules", "invalid-regex", "unusable-regex",

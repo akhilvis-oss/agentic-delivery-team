@@ -229,15 +229,16 @@ def test_fenced_heading_cannot_omit_criterion_from_delivery(drafting, monkeypatc
     assert not client.pushed and not client.writes and client.pr is None
 
 
-@pytest.mark.parametrize("separator", ["|", "\x60", "\t", "\u00a0"], ids=["pipe", "backtick", "tab", "nbsp"])
+@pytest.mark.parametrize("separator", ["|", "\x60", "\t", "\u00a0", "\u0085", "\u2028", "\u2029"],
+                         ids=["pipe", "backtick", "tab", "nbsp", "nel", "line", "paragraph"])
 def test_table_unsafe_id_refused_even_when_gate_matches(drafting, monkeypatch, separator):
     import re
 
     case, state = drafting
     _, _, job, client = case
-    unsafe = "REQ" + separator + "1"
+    unsafe = f"REQ-1{separator}tail"
     state["rules"]["requirement_ids"] = {
-        "pattern": rf"(?:{re.escape(unsafe)}|REQ-2)", "allowed": [unsafe, "REQ-2"]}
+        "pattern": rf"(?:{re.escape(unsafe)}|REQ-[12])", "allowed": [unsafe, "REQ-1", "REQ-2"]}
     assert integration.load_gate().requirement_ids(unsafe, state["rules"]) == {unsafe}
     set_story(case, monkeypatch, f"## Requirement IDs\n- AC-1: {unsafe}\n- AC-2: REQ-2")
 

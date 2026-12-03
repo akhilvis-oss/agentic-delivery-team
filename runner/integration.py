@@ -278,7 +278,7 @@ def story_tier(text):
 def story_without_fences(text):
     """Mask code blocks while keeping offsets for the original criterion text."""
     visible, fence = [], ""
-    for line in text.splitlines(keepends=True):
+    for line in text.split("\n"):
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)", line)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
@@ -289,7 +289,7 @@ def story_without_fences(text):
             visible.append(line)
             continue
         visible.append(re.sub(r"[^\r\n]", " ", line))
-    return "".join(visible)
+    return "\n".join(visible)
 
 
 def requirement_ranges(gate, rules):
@@ -318,7 +318,9 @@ def requirement_mapping(text, visible, gate, rules, ranges):
     settings = rules["requirement_ids"]
     allowed = None if settings.get("allowed") is None else set(settings["allowed"])
     mapping = {}
-    for line in story_section(visible, "Requirement IDs", trim=False).splitlines():
+    section = story_section(visible, "Requirement IDs", trim=False)
+    # Preserve Unicode whitespace in IDs until validation. Only LF and CRLF end rows.
+    for line in re.split(r"\r?\n", section):
         if not line.startswith("- "):
             continue
         match = re.fullmatch(r"- (AC-[1-9]\d*):[ \t]*(.*)", line)
