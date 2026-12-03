@@ -433,8 +433,7 @@ matrix and pending Checker section. It records the fresh review separately as a
 When the gate sets `requirement_ids`, add a `## Requirement IDs` heading (or
 `### Requirement IDs` in the issue form) at the same level as Acceptance criteria.
 Write one line per criterion, for example `- AC-1: REQ-12, REQ-15`. Use explicit
-IDs allowed by the gate. IDs cannot contain whitespace, backticks or a pipe.
-Put fenced examples with heading lines outside Acceptance criteria. For
+IDs allowed by the gate. IDs cannot contain whitespace, backticks or a pipe. For
 control-critical delivery, the runner lists these IDs in the PR and adds a
 Requirement IDs column to the evidence matrix.
 
@@ -445,9 +444,16 @@ request with no mapping. A Review tier example inside a code fence is ignored
 for this first-start check. Before pushing a control-critical delivery, it checks
 the mapping again against the target's rules. An invalid mapping stops with
 `requirement_ids_invalid`. A missing mapping stops with `requirement_ids_missing`.
-Lower-tier delivery uses its existing evidence format.
-Fix the approved story and re-approve. Missing, repeated or unsafe
-operator sections stop with `pr_evidence_incomplete` before the push.
+Lower-tier delivery uses its existing evidence format. Fix the approved story
+and re-approve after either requirement-ID stop.
+
+For every delivery tier, keep Acceptance criteria headings outside code fences.
+Within Acceptance criteria, close every fence and move any fenced lines that look
+like a section-ending heading, `---` or an AC entry to another section. The
+runner stops with `story_criteria_unreadable` for these cases or for missing or
+repeated AC lines. Move the sample or fix the AC lines, then re-approve.
+Missing, repeated or unsafe operator sections stop with `pr_evidence_incomplete`
+before the push.
 The runner does not infer domain evidence or scope acknowledgements from a PASS.
 
 Before publication, the runner reads the current target branch head and that
@@ -458,7 +464,10 @@ floor, and the first nonblank line under the approved story's `## Review tier`
 or `### Review tier` heading (case-insensitive). The story line must be one of
 `light`, `standard`, `domain-critical`, or `control-critical`; an invalid value
 is ignored and noted without echoing it in the PR's Review tier section.
-The chosen tier is persisted. Older saved deliveries keep their configured tier.
+If a delivery saved its draft and has yet to push, it re-reads the target rules
+and recomputes the draft. Its tier can change before that first push. After the
+push, it uses the persisted draft. Older deliveries without a saved draft keep
+their configured tier.
 Unavailable, invalid or unsupported target rules stop as `publication_failed`.
 
 The gate's `validate` and the public-content scanner check a placeholder-receipt
