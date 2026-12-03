@@ -2,13 +2,55 @@
 
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
-## Unreleased
-- **Upgrade the lifecycle guard and service together.** The guard binds decisions to an Actions workflow attempt. Re-approve any story approved between the two upgrades. A mismatched guard and service cannot admit a new approval (#265).
-- **Required tests as a separate build user (#274):** lifecycle and pool configs require `build_user` and build-owned 0700 scratch; pool settings override story configs. Agent CLIs get a private HOME while trusted Git retains its environment. Standalone runners without lifecycle can retain same-user tests.
-- **Manual first upgrade:** after owner build-user setup, migrate runner, pool and smoke settings together. The installed older smoke harness cannot test a candidate requiring them. See `UPGRADE.md`; Linux authentication uses #271's protected key files. Live Linux/macOS isolation and changed-HOME CLI probes remain owner evidence before merge.
-- **Owner review for runner and digest code:** this repository now classifies `runner/*` and `digest/*` as control-critical while retaining their domain-critical patterns and failure-mode evidence (#269).
-- **Adopter migration:** add `lifecycle/*` to the control-critical patterns in your own `.github/review-gate.json`. The lifecycle guard runs this code with issue-write access; the adopter template now includes this pattern (#269).
-- **Adopter migration:** remove `/system_retry_minutes` from `.github/task-lifecycle.json`. It is a private setting; the v0.6.0 entry said to add it to the public policy, which stops a split install's service. For a non-default schedule, set it in the private lifecycle config (#284).
+## v0.7.0 (2026-12-01): Ready for outside adopters
+- **A first install that works for strangers (#266, #275):**
+  - `INSTALL.md` opens with two paths: the review gate only (about 30 minutes, macOS, Linux or WSL2), or the full lifecycle;
+  - a project's own `AGENTS.md`, PR template and other files are kept, with only missing kit sections added;
+  - a missing `origin/HEAD` is restored;
+  - the shipped ruleset requires only `review-gate`;
+  - the full-lifecycle walkthrough covers creating and installing each App, one App permissions table checked against the code, storing keys, and the identity check.
+- **The install checker fails only on real problems (#267, #286):**
+  - it reads the gate workflow from `trusted_gate_workflow`;
+  - only placeholders from the same template count, never HTML comments or documented notation;
+  - each fault has its own message, and a summary line ends every run;
+  - `--ref` checks a branch before merging;
+  - it's run with `python3 -I -B` and writes nothing.
+- **Nothing hidden in stories, and only trusted authors (#263):** approval refuses stories written by anyone but the owner or the product App, and stories containing HTML comments, link-reference lines, tag or bidi-control characters, or runs of invisible characters. Emoji and Indic, Persian, Arabic and Hebrew text are allowed.
+- **Tighter product-agent permissions (#264):**
+  - issue and PR writes prompt for your approval;
+  - file tools read the checkout and any directories you explicitly add, with standard credential paths in your home folder denied;
+  - shell rules allow only listed command patterns, and block `-R`/`--repo` targets and known git escapes;
+  - issue and comment text is treated as untrusted data.
+
+  For stronger isolation, run it as a dedicated OS user ([security model](docs/security-model.md#product-agent-permissions)).
+- **Required tests run as a separate build user (#274):**
+  - lifecycle and pool configs require `build_user` and a build-owned `0700` scratch folder;
+  - keeping the agents' keys and the source tree out of the tests' reach relies on the documented file permissions;
+  - a timeout kills the test process group, but processes that detach can survive;
+  - agent CLIs get a private HOME.
+
+  It's a user boundary, not a sandbox ([security model](docs/security-model.md#required-test-user-boundary)).
+
+  Standalone runners without a lifecycle can keep same-user tests.
+- **Linux, including WSL2 (#271, #272):**
+  - App keys from a protected key file, with strict ownership, mode, ACL, ancestor and WSL-drive checks, and a fixed `openssl`;
+  - systemd user units for the service, the watchdog, upgrades and smoke.
+- **The lifecycle reads pull requests with the Product App (#290).** The service's PR reads no longer fail with HTTP 403 on the Issues-only runner token. A refused read is recorded as `PermissionRefused`.
+- **New workflow decisions must be bound to their Actions attempt (#265).** Older records on stories already past approval are accepted under a cutoff.
+- **Owner review for runner and digest code (#269):** `runner/*` and `digest/*` are control-critical in this repository.
+- **Upgrades create files a release carries for the first time (#270),** such as `LICENSE.agentic-delivery-team`.
+- **README, licence and support for outside adopters (#268):**
+  - what the kit is, its status, the two install paths and its limits;
+  - MIT for the framework, MIT-0 for the templates you fill in;
+  - issue forms, a Code of Conduct, and "only the latest release is supported".
+- **Adopter migrations from v0.6.0** (your agent applies these through `UPGRADE.md`):
+  - **First upgrade is manual:** set up the build user, then migrate runner, pool and smoke settings together. The installed older smoke harness can't test a candidate that requires them (#274).
+  - **Upgrade the lifecycle guard and service together.** Re-approve any story approved between the two upgrades (#265).
+  - **Gate rules:** add `lifecycle/*` to the control-critical patterns in your `.github/review-gate.json` (#269).
+  - **Public policy:** remove `/system_retry_minutes` from `.github/task-lifecycle.json`. It's a private setting, and the v0.6.0 notes put it there by mistake (#284).
+  - **Gate workflow:** `trusted_gate_workflow` now defaults to `.github/workflows/review-gate.yml`. If you rely on the default with another file name, set the key (#266).
+  - **Troubleshooting doc:** it's now installed as `docs/agentic-delivery-troubleshooting.md` (#266).
+  - **`AGENTS.md`** is validated whenever the review gate is on (#266).
 
 ## Unreleased (v0.7.1)
 - **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.

@@ -11,7 +11,7 @@ itself start or stop a local component. See the [roadmap](../ROADMAP.md#later).
 ```json
 {
   "kit": "agentic-delivery-team",
-  "version": "v0.6.0",
+  "version": "v0.7.0",
   "features": {
     "review_gate": true,
     "product_files": false,
@@ -23,7 +23,7 @@ itself start or stop a local component. See the [roadmap](../ROADMAP.md#later).
 }
 ```
 
-"Where is this project?" then has a one-line answer, for example: *v0.6.0, everything on except the lifecycle and stand-up.*
+"Where is this project?" then has a one-line answer, for example: *v0.7.0, everything on except the lifecycle and stand-up.*
 
 ## Release and support policy
 

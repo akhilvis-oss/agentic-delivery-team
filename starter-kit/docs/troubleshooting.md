@@ -210,7 +210,7 @@ repeat, investigate privately using the reported class and function; do not past
 private responses or logs into an issue.
 
 Run `serve` under the supplied `lifecycle-serve.plist.example` launchd template
-with `KeepAlive`, as described in the [lifecycle guide](https://github.com/akhilvis-oss/agentic-delivery-team/blob/v0.6.0/docs/v04-lifecycle-digest.md#optional-owner-run-macos-login-setup).
+with `KeepAlive`, as described in the [lifecycle guide](https://github.com/akhilvis-oss/agentic-delivery-team/blob/v0.7.0/docs/v04-lifecycle-digest.md#optional-owner-run-macos-login-setup).
 On Linux or WSL2 use the systemd user units from the Linux setup in your installed
 release's `INSTALL.md`. Each supervisor restarts the service after unexpected
 errors. The owner installs and enables the supervisor.
@@ -219,7 +219,7 @@ upgrade plist or systemd service variant. Release-tag upgrades are not yet suppo
 An adopting project can use that launcher with paired `framework_repository` and
 `framework_runner` settings to follow public framework `main`, while its owner
 maintains copied workflows, guard, gate and rules by hand (see
-[Upgrading](https://github.com/akhilvis-oss/agentic-delivery-team/blob/v0.6.0/docs/quickstart.md#upgrading)). A refused commit stays refused until the operator investigates and
+[Upgrading](https://github.com/akhilvis-oss/agentic-delivery-team/blob/v0.7.0/docs/quickstart.md#upgrading)). A refused commit stays refused until the operator investigates and
 runs `python3 -m lifecycle.service --config <private-config> upgrade-clear <40-hex-commit>`.
 Clearing takes the poll lock and refuses while it is held; retry later. If a clear
 races launcher startup it may be lost, so run it again. Upgrade and rollback
