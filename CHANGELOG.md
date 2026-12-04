@@ -2,6 +2,13 @@
 
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
+## Unreleased (v0.7.1)
+- **Split lifecycle config (#285):** put `digest_config` in the private config. The public policy still accepts it for compatibility, and the private value wins if both files set it. Older installs refuse the private setting. Moving an existing public value is optional. Once every command that reads the private lifecycle config runs v0.7.1 or later (the service, watchdog, agent pool or runner, and any scheduled `digest.standup`), the launcher's first install is also v0.7.1 or later, and no upgrade is pending, the owner can move the value to the private config and restart the service.
+- **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.
+- **Agent version pins (#298):** the examples use a version-pattern placeholder. An unfilled placeholder stops the first story with `prerequisite_failed` before the agent runs.
+- **Unreadable criteria (#300):** a work job stops with `story_criteria_unreadable` when its approved criteria cannot be read reliably.
+- **Test tooling (#304):** upgraded pytest to 9.2.0, which includes the fix for CVE-2025-71176.
+
 ## v0.7.0 (2026-12-01): Ready for outside adopters
 - **A first install that works for strangers (#266, #275):**
   - `INSTALL.md` opens with two paths: the review gate only (about 30 minutes, macOS, Linux or WSL2), or the full lifecycle;
@@ -51,11 +58,6 @@ All notable changes, newest first. Versions follow semantic versioning; while th
   - **Gate workflow:** `trusted_gate_workflow` now defaults to `.github/workflows/review-gate.yml`. If you rely on the default with another file name, set the key (#266).
   - **Troubleshooting doc:** it's now installed as `docs/agentic-delivery-troubleshooting.md` (#266).
   - **`AGENTS.md`** is validated whenever the review gate is on (#266).
-
-## Unreleased (v0.7.1)
-- **Split lifecycle config (#285):** put `digest_config` in the private config. The public policy still accepts it for compatibility, and the private value wins if both files set it. Older installs refuse the private setting. Moving an existing public value is optional. Once every command that reads the private lifecycle config runs v0.7.1 or later (the service, watchdog, agent pool or runner, and any scheduled `digest.standup`), the launcher's first install is also v0.7.1 or later, and no upgrade is pending, the owner can move the value to the private config and restart the service.
-- **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.
-- **Test tooling (#304):** upgraded pytest to 9.2.0, which includes the fix for CVE-2025-71176.
 
 ## v0.6.0 (2026-11-27): Approve and walk away, installed by your own agent
 - **Install and upgrade by your own coding agent:**

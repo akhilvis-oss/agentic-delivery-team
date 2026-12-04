@@ -49,17 +49,14 @@ A first install that works for strangers, on macOS and Linux (including WSL2):
 See the [changelog](CHANGELOG.md).
 
 ## Next: v0.7.1 follow-ups
-- **Requirement IDs in runner PRs** ([#295](https://github.com/akhilvis-oss/agentic-delivery-team/issues/295)): control-critical stories carry the IDs declared in the approved story.
-- **Security and housekeeping:**
-  - SPDX licence headers on framework files;
-  - stale rejections never override a newer approval ([#279](https://github.com/akhilvis-oss/agentic-delivery-team/issues/279));
-  - `digest_config` in split configs ([#285](https://github.com/akhilvis-oss/agentic-delivery-team/issues/285)).
+- **Housekeeping:** SPDX licence headers on framework files.
 
 ## Then: parallel lanes and speed
 - **Runner-coordinated parallel lanes** ([#56](https://github.com/akhilvis-oss/agentic-delivery-team/issues/56)): two members build at once. The runner starts and resumes agents, relays questions, assigns slots, and merges one PR at a time while main's CI is green.
 - **Speed:** fewer git processes per runner check, and a shared test repository.
 
 ## Later
+- Stale rejections never override a newer approval ([#279](https://github.com/akhilvis-oss/agentic-delivery-team/issues/279)).
 - Owner-tunable settings ([#81](https://github.com/akhilvis-oss/agentic-delivery-team/issues/81)), coding-agent identity ([#31](https://github.com/akhilvis-oss/agentic-delivery-team/issues/31)), a protected regression suite ([#80](https://github.com/akhilvis-oss/agentic-delivery-team/issues/80)), failed checks back to the builder ([#59](https://github.com/akhilvis-oss/agentic-delivery-team/issues/59)), milestone progress in the stand-up ([#54](https://github.com/akhilvis-oss/agentic-delivery-team/issues/54)), an optional test sandbox ([#73](https://github.com/akhilvis-oss/agentic-delivery-team/issues/73)), Claude Code as a tested agent ([#53](https://github.com/akhilvis-oss/agentic-delivery-team/issues/53)), and display-only status groups ([#180](https://github.com/akhilvis-oss/agentic-delivery-team/issues/180)).
 - The hosted guard reads `features.lifecycle` from the trusted kit record; other switches remain conventions for agents. Install and upgrade follow the tagged runbooks and checker (see [versions and feature switches](docs/versions-and-features.md)).
 - Resuming agent sessions ([#20](https://github.com/akhilvis-oss/agentic-delivery-team/issues/20)).

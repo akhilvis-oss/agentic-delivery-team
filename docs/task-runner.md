@@ -94,7 +94,7 @@ Command/flag placeholders are `{worktree}`, `{agent_home}`, `{model}`, `{prompt_
 
 1. Install the CLI at a fixed path that does not update itself, such as a pinned package in a dedicated prefix. Confirm the executable with the owner and use its absolute path in `command` and `version_command`.
 2. Sign in under the dedicated private `agent_home`. Set the worker and reviewer model names for your installation.
-3. Replace `<ACCEPTED_AGENT_VERSION_REGEX>` in the private config with a regex from the confirmed executable's entire stripped `--version` output. Escape metacharacters, anchor the pattern and encode it as a JSON string. Keep the output private. An unfilled placeholder stops the first story with `prerequisite_failed` before any model call.
+3. Replace `<ACCEPTED_AGENT_VERSION_REGEX>` in the private config with a regex from the confirmed executable's entire stripped `--version` output. Escape metacharacters and encode the pattern as a JSON string. Anchors are optional because the pattern must match the entire output. Keep the output private. An unfilled placeholder stops the first story with `prerequisite_failed` before any model call.
 4. Run the [compatibility check](#upgrading-your-coding-agent) before real work. The runner needs the [agent contract](#agent-contract-and-configuration); Codex's `exec --output-schema --output-last-message` is one way to meet it.
 
 ### Migration and CLI upgrades
@@ -451,7 +451,10 @@ For every delivery tier, keep Acceptance criteria headings outside code fences.
 Within Acceptance criteria, close every fence and move any fenced lines that look
 like a section-ending heading, `---` or an AC entry to another section. The
 runner stops with `story_criteria_unreadable` for these cases or for missing or
-repeated AC lines. Move the sample or fix the AC lines, then re-approve.
+repeated AC lines. It checks at a work job's first start when delivery is enabled
+or the gate at the review base sets `requirement_ids`, and again before pushing.
+With delivery off and `requirement_ids` set, a work job without `- AC-N:` lines
+stops at first start. Move the sample or fix the AC lines, then re-approve.
 Missing, repeated or unsafe operator sections stop with `pr_evidence_incomplete`
 before the push.
 The runner does not infer domain evidence or scope acknowledgements from a PASS.

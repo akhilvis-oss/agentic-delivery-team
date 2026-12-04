@@ -86,6 +86,22 @@ def test_fenced_heading_in_acceptance_criteria_stops_before_any_agent(gate_base,
     assert job["round"] == 0
 
 
+@pytest.mark.parametrize("heading", ["##", "###"], ids=["product", "issue-form"])
+def test_missing_ac_lines_stop_at_first_start_with_delivery_off(gate_base, monkeypatch, heading):
+    config, _, _, _ = gate_base
+    config["integration"] = {"enabled": False}
+    story = f"{heading} Acceptance criteria\nDescribe the outcome."
+    path = runner.enqueue(config, "missing-ac-lines", story)
+    monkeypatch.setattr(runner, "execute", lambda *_: pytest.fail("unexpected agent session"))
+
+    runner.run_once(config, task_id="missing-ac-lines")
+
+    job = runner.read(path)
+    assert job["status"] == "blocked"
+    assert job["blocked_reason"] == runner.block_reason("story_criteria_unreadable")
+    assert job["round"] == 0
+
+
 def test_fenced_tier_does_not_make_the_early_mapping_mandatory(gate_base, monkeypatch):
     config, _, _, _ = gate_base
     story = STORY + "\n\n## Notes\n~~~markdown\n## Review tier\ncontrol-critical\n~~~"

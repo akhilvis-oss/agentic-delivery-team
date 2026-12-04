@@ -52,6 +52,36 @@ def test_harmless_criteria_samples_keep_original_bytes(story, newline):
     assert ids == ["AC-1", "AC-2"]
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_harmless_issue_form_fences_keep_original_bytes(fence, newline):
+    expected = newline.join([
+        "- AC-1: Preserve the sample.", f"{fence}markdown", "#### Deeper heading",
+        fence, "- AC-2: Keep both criteria.",
+    ])
+    story = newline.join(["### Acceptance criteria", expected, "", "### Out of scope", "Other work."])
+
+    original, ids = integration.criteria(story)
+
+    assert original == expected
+    assert ids == ["AC-1", "AC-2"]
+
+
+@pytest.mark.parametrize("heading", ["##", "###"], ids=["product", "issue-form"])
+def test_draft_stops_when_criteria_have_no_ac_lines(drafting, monkeypatch, heading):  # noqa: F811
+    case, state = drafting
+    config, _, job, client = case
+    set_story(case, monkeypatch, f"{heading} Out of scope\nOther work.",
+              story=f"{heading} Acceptance criteria\nDescribe the outcome.")
+
+    with pytest.raises(integration.DraftRefused, match="^story_criteria_unreadable$"):
+        integration.draft(runner, config, job, {"repository": "example/kit"},
+                          config["integration"], client, "synthetic-receipt")
+
+    assert not state["reads"]
+    assert not client.pushed and not client.writes and client.pr is None
+
+
 @pytest.mark.parametrize("story", [
     "## Acceptance criteria\nDescribe the outcome.",
     "## Acceptance criteria\n- AC-1: First.\n- AC-1: Repeated.",
