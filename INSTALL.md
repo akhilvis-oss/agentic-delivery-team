@@ -152,13 +152,15 @@ MIT notice with the copied code and never overwrite the project's own licence. `
   Keep the ruleset template outside the adopter repository.
 - **Runner/pool:** make a fixed private export outside agent-writable worktrees and an
   owner-controlled private state/config directory (0700, files 0600). Include every
-  `private` source. Create the main and continuation configurations from `runner/config.example.json`
-  and a profile from `runner/profile.example.json`; the owner supplies the actual agent
+  `private` source. Use `runner/config.example.json` for the main and continuation
+  runner configurations, `runner/pool.example.json` for pool configs, and
+  `runner/profile.example.json` for the profile. The owner supplies the actual agent
   executable, model names, test commands and private paths. Follow
   [Set up your coding agent](docs/task-runner.md#set-up-your-coding-agent). Fill
   `<ACCEPTED_AGENT_VERSION_REGEX>` in the private configs from the confirmed
-  executable's `--version` output, escaped and anchored. Do not post that output
-  anywhere. Set up the separate build user and scratch
+  executable's entire stripped `--version` output with regex metacharacters escaped.
+  Anchors are optional because the pattern must match the entire output. Keep that
+  output private. Set up the separate build user and scratch
   directory below for required tests; the lifecycle service keeps its App keys
   under the key user. Follow `docs/task-runner.md` and
   `docs/agent-pool.md` at this same tag; stop for an unsupported setup.

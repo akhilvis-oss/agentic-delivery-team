@@ -172,7 +172,7 @@ def test_requirement_ids_stop_without_publication(drafting, monkeypatch, section
 
 
 @pytest.mark.parametrize("allowed", [None, ["REQ-1", "REQ-2", "REQ-3"]])
-@pytest.mark.parametrize("heading,newline", [("##", "\n"), ("###", "\n"), ("###", "\r\n")])
+@pytest.mark.parametrize("heading,newline", [("##", "\n"), ("##", "\r\n"), ("###", "\n"), ("###", "\r\n")])
 def test_control_delivery_maps_only_approved_requirement_ids(drafting, monkeypatch, allowed, heading, newline):
     case, state = drafting
     config, path, job, client = case

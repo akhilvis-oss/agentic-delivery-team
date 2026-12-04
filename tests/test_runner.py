@@ -31,10 +31,12 @@ def agent_config(executable):
 def test_runner_and_pool_examples_use_version_placeholder():
     runner_example = runner.read(ROOT / "runner/config.example.json")
     pool_example = runner.read(ROOT / "runner/pool.example.json")
+    smoke_example = runner.read(ROOT / "runner/smoke.example.json")
     placeholder = "<ACCEPTED_AGENT_VERSION_REGEX>"
     assert runner_example["agent"]["version_pattern"] == placeholder
     assert pool_example["slots"]
     assert all(slot["agent"]["version_pattern"] == placeholder for slot in pool_example["slots"])
+    assert smoke_example["runner"]["agent"]["version_pattern"] == placeholder
 
 
 def use_fake(cfg, state, source):
