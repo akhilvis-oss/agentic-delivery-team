@@ -2,7 +2,9 @@
 
 import argparse
 from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass
+import errno
 import fcntl
 import grp
 import os
@@ -57,6 +59,7 @@ class System:
     groups = staticmethod(os.getgrouplist)
     euid = staticmethod(os.geteuid)
     inspect = staticmethod(Path.lstat)
+    identifying_stat = staticmethod(Path.stat)
     fstat = staticmethod(os.fstat)
     owner = staticmethod(os.fchown)
 
@@ -123,8 +126,8 @@ def parent_chain(system, path):
 
 def resolve_scratch(system, value, key):
     given = Path(value)
-    if not given.is_absolute() or not Path(key.pw_dir).is_absolute():
-        raise Refused("Scratch path and key-user home must be absolute.")
+    if not given.is_absolute() or not Path(key.pw_dir).is_absolute() or any(c in value for c in "<\0"):
+        raise Refused("Scratch path and key-user home must be absolute. Fill in all scratch placeholders.")
     path = system.path(given)
     for index, part in enumerate(parent_chain(system, path)):
         info = optional(system.inspect, part)
@@ -132,11 +135,18 @@ def resolve_scratch(system, value, key):
             raise Refused("Scratch symlinks are forbidden at the leaf and must be root-owned in parents.")
     resolved = path.resolve()
     logical = system.logical(resolved)
+    if "<" in str(logical):
+        raise Refused("Scratch path resolves to an unfilled placeholder. Choose another --scratch.")
     denied = [Path(p) for p in ("/tmp", "/var/tmp", "/private/tmp", "/home", "/Users", key.pw_dir)]
     if not system.mac and "microsoft" in system.path("/proc/sys/kernel/osrelease").read_text().lower():
         denied.append(Path("/mnt"))
     denied += [system.logical(system.path(p).resolve()) for p in denied]
-    if any(p.is_relative_to(parent) for p in (given, logical) for parent in denied):
+    # On case-insensitive filesystems, resolved spellings need not match.
+    forbidden = {(info.st_dev, info.st_ino) for p in denied
+                 if (info := optional(system.identifying_stat, system.path(p))) is not None}
+    if (any(p.is_relative_to(parent) for p in (given, logical) for parent in denied)
+            or any((info.st_dev, info.st_ino) in forbidden for p in parent_chain(system, resolved)
+                   if (info := optional(system.identifying_stat, p)) is not None)):
         raise Refused("Scratch is under a temporary directory, a user home or a WSL mount. Choose another --scratch.")
     return resolved
 
@@ -225,6 +235,26 @@ def plan_setup(system, key, name, scratch, directory):
     return Plan(user, commands, scratch, info, parents, rule, exists, group, content)
 
 
+def publish_rule(source, target):
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(target)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    elif hasattr(libc, "renameat2"):
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        result = None
+    if result == 0:
+        return
+    error = ctypes.get_errno() if result is not None else errno.ENOSYS
+    if error not in {errno.ENOSYS, errno.ENOTSUP, errno.EINVAL}:
+        raise OSError(error, os.strerror(error))
+    # Some Linux filesystems or libcs lack exclusive rename. A same-directory
+    # hard link also publishes atomically without replacing the destination.
+    # The caller removes the dot-named temporary file in either case.
+    os.link(source, target, follow_symlinks=False)
+
+
 def install_rule(system, plan):
     temporary = plan.rule.with_name(f".{plan.rule.name}.{uuid.uuid4().hex}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -235,14 +265,20 @@ def install_rule(system, plan):
             handle.write(plan.content)
             handle.flush()
             os.fsync(fd)
+            staged = os.fstat(fd)
         system.run((VISUDO, "-cf", str(temporary)))
-        if optional(system.inspect, plan.rule) is not None:
-            raise Refused(f"Sudoers file {plan.rule.name} appeared during setup. Inspect it before retrying.")
-        os.rename(temporary, plan.rule)
+        try:
+            publish_rule(temporary, plan.rule)
+        except FileExistsError:
+            raise Refused(f"Sudoers file {plan.rule.name} appeared during setup. Inspect it before retrying.") from None
         try:
             system.run((VISUDO, "-c"))
         except (Refused, OSError, subprocess.SubprocessError):
-            plan.rule.unlink()
+            current = optional(Path.lstat, plan.rule)
+            if current is not None:
+                if not os.path.samestat(staged, current):
+                    raise Refused("The sudoers rule changed during validation. Inspect it before retrying.") from None
+                plan.rule.unlink()
             raise Refused("The new sudoers configuration failed visudo -c. The new rule was removed.") from None
     finally:
         temporary.unlink(missing_ok=True)
@@ -262,15 +298,14 @@ def configure_directory(system, path, uid, gid, mode, *, create):
         os.close(fd)
 
 
-def verify_as_key_user(system, key, build_user, scratch):
+def verify_as_key_user(key, build_user, scratch):
     from runner import task_runner
 
-    groups = system.groups(key.pw_name, key.pw_gid)
     pid = os.fork()
     if pid == 0:
         code = 1
         try:
-            os.setgroups(groups)
+            os.initgroups(key.pw_name, key.pw_gid)
             os.setgid(key.pw_gid)
             os.setuid(key.pw_uid)
             task_runner.build_preflight({"build_user": build_user, "verification": {"scratch_dir": str(scratch)}},
@@ -336,7 +371,7 @@ def apply_setup(system, key, name, plan, dry_run):
                 configure_directory(system, parent, 0, plan.root_group, 0o755, create=True)
             configure_directory(system, plan.scratch, user.pw_uid, user.pw_gid, 0o700,
                                 create=plan.scratch_info is None)
-        verify_as_key_user(system, key, name, system.logical(plan.scratch))
+        verify_as_key_user(key, name, system.logical(plan.scratch))
     finally:
         if changed:
             print_undo(system, name, plan)

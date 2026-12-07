@@ -142,8 +142,8 @@ class FixtureSystem(setup.System):
             return ""
         pytest.fail(f"Unexpected synthetic command: {command}")
 
-    def verify(self, system, identity, name, path):
-        assert system is self and identity.pw_uid == KEY_UID and self.accounts[name].pw_uid == BUILD_UID
+    def verify(self, identity, name, path):
+        assert identity.pw_uid == KEY_UID and self.accounts[name].pw_uid == BUILD_UID
         info = self.inspect(self.path(path))
         assert info.st_uid == BUILD_UID and stat.S_IMODE(info.st_mode) == 0o700
         assert self.rule.read_bytes() == self.content
@@ -333,6 +333,26 @@ def test_refuses_preexisting_visudo_failure(linux, capsys):
     assert_refused(linux, capsys, "existing sudoers configuration fails visudo -c")
 
 
+@pytest.mark.parametrize("symlinked", [False, True])
+def test_refuses_unfilled_scratch_placeholders_before_writes(linux, capsys, symlinked):
+    bad = linux.path("/<UNFILLED>")
+    bad.mkdir(mode=0o755)
+    if symlinked:
+        linux.path("/alias").symlink_to(bad)
+    argument = "/alias/scratch" if symlinked else "/<UNFILLED>/scratch"
+    assert_refused(linux, capsys, "Scratch", "--scratch", argument)
+
+
+def test_refuses_filesystem_alias_of_forbidden_parent(mac, capsys, monkeypatch):
+    denied = mac.path("/Users")
+    denied.mkdir(mode=0o755)
+    alias = mac.path("/spelling-fixture")
+    alias.mkdir(mode=0o755)
+    real_stat = Path.stat
+    monkeypatch.setattr(mac, "identifying_stat", lambda path: real_stat(denied if path == alias else path))
+    assert_refused(mac, capsys, "Scratch is under", "--scratch", "/spelling-fixture/scratch")
+
+
 @pytest.mark.parametrize("kind", ["owner", "group", "mode", "bytes", "symlink", "directory"])
 def test_unexpected_rule_is_named_before_visudo(linux, capsys, kind):
     linux.existing()
@@ -389,14 +409,47 @@ def test_failed_verification_still_prints_undo(linux, capsys, monkeypatch):
     assert linux.rule.is_file() and linux.directory.is_dir()
 
 
-def test_forked_preflight_drops_to_key_user(linux, monkeypatch):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_rule_publication_never_replaces_existing_file(tmp_path, monkeypatch, fallback):
+    temporary, target = tmp_path / ".staged", tmp_path / "final"
+    temporary.write_bytes(b"new rule")
+    target.write_bytes(b"existing rule")
+    if fallback:
+        def unsupported(*args):
+            setup.ctypes.set_errno(setup.errno.ENOSYS)
+            return -1
+        monkeypatch.setattr(setup.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(
+            renameat2=unsupported, renamex_np=unsupported))
+    with pytest.raises(FileExistsError):
+        setup.publish_rule(temporary, target)
+    assert target.read_bytes() == b"existing rule" and temporary.read_bytes() == b"new rule"
+
+
+def test_rollback_preserves_a_rule_changed_during_final_validation(linux, capsys, monkeypatch):
+    run = linux.run
+    def replace(argv):
+        if argv == (setup.VISUDO, "-c") and linux.rule.exists():
+            replacement = linux.rule.with_name(".replacement")
+            replacement.write_bytes(b"owner-edited rule")
+            replacement.replace(linux.rule)
+            raise setup.Refused("Synthetic visudo rejection")
+        return run(argv)
+    monkeypatch.setattr(linux, "run", replace)
+    assert setup.main([], system=linux) == 1
+    captured = capsys.readouterr()
+    assert "rule changed during validation" in captured.err
+    assert linux.rule.read_bytes() == b"owner-edited rule" and not linux.directory.exists()
+
+
+def test_forked_preflight_drops_to_key_user(mac, monkeypatch):
     class ChildExit(BaseException):
         pass
 
     calls = []
     with monkeypatch.context() as patch:
         patch.setattr(os, "fork", lambda: 0)
-        patch.setattr(os, "setgroups", lambda gids: calls.append(("groups", gids)))
+        patch.setattr(os, "setgroups", lambda gids: pytest.fail("Use native group initialization on macOS"))
+        patch.setattr(os, "initgroups", lambda name, gid: calls.append(("groups", name, gid)))
         patch.setattr(os, "setgid", lambda gid: calls.append(("gid", gid)))
         patch.setattr(os, "setuid", lambda uid: calls.append(("uid", uid)))
         def exit_child(code):
@@ -405,9 +458,9 @@ def test_forked_preflight_drops_to_key_user(linux, monkeypatch):
         patch.setattr(os, "_exit", exit_child)
         patch.setattr(task_runner, "build_preflight", lambda cfg, required: calls.append(("verify", cfg, required)))
         with pytest.raises(ChildExit):
-            REAL_VERIFY(linux, linux.user(KEY), linux.name, Path(SCRATCH))
-    assert calls == [("groups", [KEY_UID]), ("gid", KEY_UID), ("uid", KEY_UID),
-                     ("verify", {"build_user": linux.name, "verification": {"scratch_dir": SCRATCH}}, True),
+            REAL_VERIFY(mac.user(KEY), mac.name, Path(SCRATCH))
+    assert calls == [("groups", KEY, KEY_UID), ("gid", KEY_UID), ("uid", KEY_UID),
+                     ("verify", {"build_user": mac.name, "verification": {"scratch_dir": SCRATCH}}, True),
                      ("exit", 0)]
 
 
