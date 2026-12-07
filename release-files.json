@@ -36,6 +36,12 @@
       "owner_action": "Include in the fixed private release export."
     },
     {
+      "source": "lifecycle/build_user.py",
+      "destination": "lifecycle/build_user.py",
+      "kind": "private",
+      "owner_action": "Include in the fixed private release export."
+    },
+    {
       "source": "lifecycle/core.py",
       "destination": "lifecycle/core.py",
       "kind": "framework"

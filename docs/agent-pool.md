@@ -15,8 +15,8 @@ other vendors are supported by configuration, not a compatibility claim.
 ## Private setup
 
 The key user runs the pool, lifecycle and agent CLIs. Required tests use a
-separate build user. Follow [owner account setup](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only):
-Linux `useradd --system`, or a hidden macOS `dscl` service user, shell
+separate build user. Run the [owner setup script](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+for a Linux or hidden macOS service account with shell
 `/usr/bin/false`, home `/var/empty`. Protect the key user's home with `chmod 700 ~`.
 The sudoers line `<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env` excludes
 other users including root, direct shells and sudoedit, but env can run any
