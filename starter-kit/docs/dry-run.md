@@ -36,7 +36,10 @@ Don't give it the conversation or your reasoning. It hasn't seen how the story w
 - **Findings,** numbered, each tagged **blocker**, **should-fix** or **note**, with file and line evidence and a suggested wording fix.
 - **Environment:** what ran, on which versions, the results, and what only the owner's machine can check.
 
-The product agent fixes every blocker and dry-runs again, up to three passes in total, then records a `Dry run` line in the story (rule 6).
+The product agent fixes every blocker and dry-runs again, up to three passes in
+total, then records a `Dry run` line in the story (rule 6). Name the commit in
+backticks and put the final pass's commit last. At build start the runner
+re-checks the approved story when a cited file has changed since that commit.
 
 ## What it can miss
 

@@ -24,7 +24,7 @@ The queue saves the full profile, selected scopes, task text, its SHA-256, origi
 Set `readiness: true` in the private runner configuration to add a fresh read-only
 readiness session before the first build for each owner approval or re-approval,
 including saved-work continuations. The switch must be a boolean and defaults to
-`false`. Phases are readiness (when enabled), worker, runner commit, required
+`false`. Phases are readiness (when needed), worker, runner commit, required
 checks, then independent review; correction rounds retain their existing budget.
 Readiness uses the reviewer model and read-only flags, reads the story, `AGENTS.md`
 and its named documents, and checks contradictions, uncheckable criteria and
@@ -32,10 +32,22 @@ commit-denied paths unless explicitly owner-delivered. A worktree fingerprint
 guards the session. Questions stop at round 1 with `readiness_question`; safe
 questions are quoted unchanged, while the existing public-question filter
 withholds unsafe text. Answer under **Owner decisions**, then re-approve.
-Each enabled approval costs one additional agent session, recorded privately
+Each readiness check costs one additional agent session, recorded privately
 and stated in the public stop notice. A readiness stop saves no head and uses
 no continuation. Automatic primary continuation, delivery-only continuation,
 pre-dispatch stops, review-only jobs and pool phases run no readiness session.
+
+At the same first start, the runner compares the final backticked commit on
+the approved story's `Dry run` lines with the build base. For a saved-work
+continuation, it uses the fetched review base. The check runs even with
+`readiness: false`. A changed file cited outside code fences or an unavailable,
+ambiguous or non-ancestor commit sends the story through the same read-only
+readiness session with the comparison and a bounded diff. This costs one
+extra agent session when readiness is off. With readiness on, it adds context
+to the existing session. No recorded commit or no changed cited file leaves
+the existing readiness behavior in place. A system retry of readiness reuses
+the saved comparison. The baseline and changed files stay in the private receipt.
+
 The live readiness replay is an owner-run M1 exit check; synthetic tests cannot
 establish how a real model judges the story.
 
