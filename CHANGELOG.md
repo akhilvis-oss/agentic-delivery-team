@@ -2,9 +2,10 @@
 
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
-## Unreleased (v0.7.1)
+## Unreleased (v0.8.0)
+- **Private setup Doctor (#312):** check lifecycle and runner configs, GitHub App permissions and identities, the agent CLI and build user, service health, and the latest smoke status from one command.
 - **Dry-run baseline check (#310):** before a work job builds, changed cited files or an unavailable dry-run commit trigger one read-only readiness session. It uses the existing session when readiness is already on.
-- **Split lifecycle config (#285):** put `digest_config` in the private config. The public policy still accepts it for compatibility, and the private value wins if both files set it. Older installs refuse the private setting. Moving an existing public value is optional. Once every command that reads the private lifecycle config runs v0.7.1 or later (the service, watchdog, agent pool or runner, and any scheduled `digest.standup`), the launcher's first install is also v0.7.1 or later, and no upgrade is pending, the owner can move the value to the private config and restart the service.
+- **Split lifecycle config (#285):** put `digest_config` in the private config. The public policy still accepts it for compatibility, and the private value wins if both files set it. Older installs refuse the private setting. Moving an existing public value is optional. Once every command that reads the private lifecycle config runs v0.8.0 or later (the service, watchdog, agent pool or runner, and any scheduled `digest.standup`), the launcher's first install is also v0.8.0 or later, and no upgrade is pending, the owner can move the value to the private config and restart the service.
 - **Runner requirement IDs (#295):** map each criterion to allowed IDs in the approved story. The runner validates the mapping and includes it in control-critical PRs. Projects that require IDs can keep them enabled; the `requirement_ids: null` workaround is no longer needed.
 - **Agent version pins (#298):** the examples use a version-pattern placeholder. An unfilled placeholder stops the first story with `prerequisite_failed` before the agent runs.
 - **Unreadable criteria (#300):** a work job stops with `story_criteria_unreadable` when its approved criteria cannot be read reliably.

@@ -240,8 +240,8 @@ def load_profile(path):
 
 
 def load_config(path, *, build_user=None, verification_scratch_dir=None,
-                lifecycle_sync_job=None, lifecycle_sync_check=None):
-    config = read(path)
+                lifecycle_sync_job=None, lifecycle_sync_check=None, data=None):
+    config = read(path) if data is None else dict(data)
     # Only the service's explicit runtime handoff can supply these callbacks.
     config.pop("_lifecycle_sync_job", None)
     config.pop("_lifecycle_sync_check", None)

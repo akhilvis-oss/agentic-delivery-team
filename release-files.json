@@ -47,6 +47,12 @@
       "owner_action": "Include in the fixed private release export."
     },
     {
+      "source": "lifecycle/doctor.py",
+      "destination": "lifecycle/doctor.py",
+      "kind": "private",
+      "owner_action": "Include in the fixed private release export."
+    },
+    {
       "source": "lifecycle/preflight.py",
       "destination": "lifecycle/preflight.py",
       "kind": "framework"

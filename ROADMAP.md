@@ -48,7 +48,7 @@ A first install that works for strangers, on macOS and Linux (including WSL2):
 
 See the [changelog](CHANGELOG.md).
 
-## Next: v0.7.1 follow-ups
+## Next: v0.8.0 follow-ups
 - **Housekeeping:** SPDX licence headers on framework files.
 
 ## Then: parallel lanes and speed
