@@ -24,7 +24,7 @@ INSTALL = "INSTALL.md#3-turn-on-the-owners-selected-features"
 APP_SETUP = "INSTALL.md#github-apps-and-service"
 APP_PERMISSIONS = "INSTALL.md#app-permissions"
 BUILD_USER = "INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only"
-POLLING = "starter-kit/docs/troubleshooting.md#is-the-service-still-polling"
+POLLING = "docs/agentic-delivery-troubleshooting.md#is-the-service-still-polling"
 DOCTOR = "INSTALL.md#check-the-private-setup"
 
 
@@ -193,14 +193,14 @@ def check_agents(runners):
 
 def service_health(cfg):
     if not service.serving(Path(cfg["state_dir"])):
-        raise ValueError("Service is stopped")
+        return False, "Service is stopped"
     if "heartbeat_alert_seconds" not in cfg:
-        return "Service is serving, no alert threshold set"
+        return True, "Service is serving"
     last = service.heartbeat(cfg)
     if (type(last) not in (int, float) or not math.isfinite(last)
             or time.time() - last > cfg["heartbeat_alert_seconds"]):
-        raise ValueError("Missing or stale heartbeat")
-    return "Service is serving and heartbeat is fresh"
+        return False, "Service heartbeat is missing or stale"
+    return True, "Service is serving and heartbeat is fresh"
 
 
 def check_local(report, cfg, runners):
@@ -218,11 +218,15 @@ def check_local(report, cfg, runners):
         report.skip("service", "Lifecycle config unavailable")
         return
     try:
-        reason = service_health(cfg)
+        healthy, reason = service_health(cfg)
     except Exception:
-        report.fail("service", "Service is stopped or heartbeat is unavailable or stale", POLLING)
-    else:
+        healthy, reason = False, "Service lock or heartbeat unavailable"
+    if "heartbeat_alert_seconds" not in cfg:
+        reason += ", no alert threshold set"
+    if healthy:
         report.rows["service"] = ("PASS", reason, False)
+    else:
+        report.fail("service", reason, POLLING)
 
 
 def smoke_transient(error):

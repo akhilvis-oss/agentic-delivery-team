@@ -408,6 +408,17 @@ def test_service_checks_heartbeat_only_with_threshold(local, capsys, monkeypatch
     assert code == 0 and rows["service"] == "PASS" and "heartbeat is fresh" in output
 
 
+def test_stopped_service_without_threshold_reports_the_polling_fix(local, capsys, monkeypatch):
+    cfg, _, _ = local
+    monkeypatch.setattr(service, "serving", lambda root: False)
+    monkeypatch.setattr(service, "heartbeat", lambda _: pytest.fail("No heartbeat threshold configured"))
+    code, rows, output = invoke(cfg, capsys, "--offline")
+    assert code == 1 and rows["service"] == "FAIL"
+    line = next(line for line in output.splitlines() if line.startswith("service "))
+    assert "no alert threshold set" in line
+    assert "docs/agentic-delivery-troubleshooting.md#is-the-service-still-polling" in line
+
+
 def test_real_service_probe_neither_creates_nor_writes_lock(tmp_path):
     root = tmp_path / "without-state"
     assert not service.serving(root) and not root.exists()
