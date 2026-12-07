@@ -172,6 +172,33 @@ The lifecycle switch is read after trusted checkout. `false` skips setup and gua
 `true` or an absent kit file keeps the existing guard on. Invalid values fail closed.
 A switched-off job still uses a small amount of Actions time.
 
+### Check the private setup
+
+At the end of step 3 for a full lifecycle install, and after any change to its
+private setup, run the Doctor as the lifecycle service user from the fixed export.
+
+~~~sh
+python3 -I -B "$EXPORT/lifecycle/doctor.py" --config "$PRIVATE_CONFIG"
+~~~
+
+Pass `--pool-config "$PRIVATE_POOL_CONFIG"` to check a configured pool.
+Use `--offline` to skip GitHub checks. The Doctor checks the agent version
+and required executables. It can create its private CLI home, run the
+noninteractive build-user probes, and mint short-lived installation tokens.
+On macOS, reading an App key may prompt for Keychain access.
+Use the fix pointer on each FAIL line. A failed check may leave its dependent
+checks skipped. For example:
+
+~~~text
+config/lifecycle PASS Lifecycle config and state binding valid
+config/runner FAIL Runner config invalid. See INSTALL.md#3-turn-on-the-owners-selected-features.
+agent/cli SKIP Runner config unavailable
+~~~
+
+The final line counts passes, failures and skips. Exit codes are 0 when nothing
+failed, 1 for a setup failure, 75 for transient failures or the 110-second
+deadline, and 2 for invalid arguments.
+
 ### GitHub Apps and service
 
 1. **Create two Apps, one Product and one Runner.** In the account or organization that

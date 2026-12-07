@@ -2,6 +2,10 @@
 
 The product agent reads this file when the owner asks about a problem. Each entry says what the message means, **who fixes it**, and how.
 
+**Run the Doctor first** for full lifecycle setup problems. Use the
+[install guide for v0.8.0](https://github.com/akhilvis-oss/agentic-delivery-team/blob/v0.8.0/INSTALL.md#check-the-private-setup)
+to run it as the lifecycle service user and follow its fix pointers.
+
 **Who fixes it**
 - **Agent:** the coding agent that owns the pull request fixes it. The owner doesn't need to act unless it fails twice.
 - **Owner:** only the owner can do it (settings, approvals, merges, releases, keys). The steps are written for clicking, not typing.
