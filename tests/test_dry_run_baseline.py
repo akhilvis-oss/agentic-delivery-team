@@ -85,6 +85,29 @@ def test_cited_changes_use_one_readiness_before_build(setup, monkeypatch, case, 
     assert_receipt(receipt, dry[:7], base, True, ["guide.md"])
 
 
+@pytest.mark.parametrize("to_directory", [True, False], ids=["to-directory", "to-file"])
+def test_cited_file_diff_omits_uncited_descendants(setup, monkeypatch, to_directory):
+    config = setup[0]
+    name = "école"
+    child = name + "/uncited.md"
+    if to_directory:
+        dry = commit_file(config, name, b"cited file\n")
+        runner.git(config, "rm", "--", name)
+        base = commit_file(config, child, b"uncited contents\n")
+    else:
+        dry = commit_file(config, child, b"uncited contents\n")
+        runner.git(config, "rm", "--", child)
+        base = commit_file(config, name, b"cited file\n")
+
+    calls, prompts, _, receipt = run_story(setup, monkeypatch, f"See `école`.\nDry run: `{dry}`.")
+
+    assert calls == ["readiness", "worker", "reviewer"]
+    prompt, = prompts
+    assert "cited file" in prompt
+    assert "uncited.md" not in prompt and "uncited contents" not in prompt
+    assert_receipt(receipt, dry, base, True, [name])
+
+
 def colliding_commits(config):
     tree = runner.git(config, "rev-parse", "HEAD^{tree}")
     ident = "Fixture <fixture@example.invalid> 1700000000 +0000"

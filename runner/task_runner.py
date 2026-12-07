@@ -346,7 +346,7 @@ def commit_identity(config):
     return identity
 
 
-def trusted_git(config, *args, data=None, extra_env=None, allowed=(0,)):
+def trusted_git(config, *args, data=None, extra_env=None, allowed=(0,), literal_pathspecs=True):
     # No hooks, signing, fsmonitor, global configuration or attribute filters are
     # run by this path. Bytes are hashed directly, not passed to `git add`.
     env = environment(config)
@@ -379,7 +379,7 @@ def trusted_git(config, *args, data=None, extra_env=None, allowed=(0,)):
     for section in sorted(filters):
         for variable in ("clean", "smudge", "process", "required"):
             overrides += ["-c", section + "." + variable + "=" + ("false" if variable == "required" else "")]
-    literal = [] if args[0] == "check-ignore" else ["--literal-pathspecs"]
+    literal = ["--literal-pathspecs"] if literal_pathspecs and args[0] != "check-ignore" else []
     safe_args = list(args)
     if args[0] in {"diff", "diff-tree", "show", "log"}:
         safe_args[1:1] = ["--no-ext-diff", "--no-textconv"]
@@ -2055,7 +2055,11 @@ def check_dry_run_baseline(config, job, story):
         changed = sorted(name for name in names.decode("utf-8", "surrogateescape").split("\0")
                          if name and name in cited and not any(char in name for char in "*?["))
         if changed:
-            patch = trusted_git(config, *diff_args, "--no-color", matches[0], base, "--", *changed)
+            # A plain path also selects descendants when a file becomes a directory.
+            # An escaped first character forces whole-path glob matching without wildcards.
+            exact = [":(top,glob)\\" + name[0] + name[1:].replace("\\", "\\\\") for name in changed]
+            patch = trusted_git(config, *diff_args, "--no-color", matches[0], base, "--", *exact,
+                                literal_pathspecs=False)
             excerpt = patch[:32768].decode("utf-8", "replace")
             if len(patch) > 32768:
                 excerpt += "\n[Diff truncated at 32,768 bytes.]"
