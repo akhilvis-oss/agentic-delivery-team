@@ -38,6 +38,7 @@ class FixtureSystem(setup.System):
         self.directory_groups = {"root": 0, "staff": 20, "admin": 80, "wheel": self.root_group,
                                  "sudo": 27, "docker": 101}
         self.membership = {}
+        self.effective = {}
         self.owners = {}
         self.calls = []
         self.verifications = []
@@ -113,6 +114,13 @@ class FixtureSystem(setup.System):
 
     def run(self, command):
         self.calls.append(command)
+        if command[0] == "/usr/bin/dsmemberutil":
+            _, action, user_flag, name, group_flag, group = command
+            assert (action, user_flag, group_flag) == ("checkmembership", "-U", "-G")
+            assert group != "staff"
+            if group in self.effective.get(name, ()):
+                return "user is a member of the group\n"
+            return "user is not a member of the group\n"
         if command == (setup.VISUDO, "-c"):
             call = self.calls.count(command)
             if call in self.validate_status:
@@ -218,6 +226,7 @@ def test_linux_plan_setup_and_rerun(linux, capsys):
 
 
 def test_mac_first_shared_id_and_exact_directory_commands(mac, capsys):
+    mac.effective[mac.name] = {"staff"}
     user_path, group_path = "/Users/" + mac.name, "/Groups/" + mac.name
     expected = [(*setup.DSCL, "-create", path, *attributes) for path, attributes in (
         (group_path, ()), (group_path, ("PrimaryGroupID", "402")),
@@ -278,6 +287,13 @@ def test_refuses_unexpected_account(linux, capsys, case):
 def test_mac_explicit_group_membership_is_refused(mac, capsys, group):
     mac.create_user()
     mac.membership[mac.name] = [mac.directory_groups[group]]
+    assert_refused(mac, capsys, "Unexpected build user")
+
+
+@pytest.mark.parametrize("group", ["admin", "wheel", "sudo", "docker"])
+def test_mac_effective_privileged_membership_is_refused(mac, capsys, group):
+    mac.create_user()
+    mac.effective[mac.name] = {group, "staff"}
     assert_refused(mac, capsys, "Unexpected build user")
 
 

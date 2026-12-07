@@ -95,6 +95,15 @@ def user_commands(system, name):
     )]
 
 
+def mac_member(system, name, group):
+    answer = system.run(("/usr/bin/dsmemberutil", "checkmembership", "-U", name, "-G", group)).strip()
+    if answer == "user is a member of the group":
+        return True
+    if answer == "user is not a member of the group":
+        return False
+    raise Refused("Cannot confirm the build user's privileged group memberships. Check Directory Services.")
+
+
 def check_user(system, key, name):
     user = optional(system.user, name)
     group = optional(system.group, name)
@@ -106,14 +115,15 @@ def check_user(system, key, name):
             or group is None or group.gr_gid != user.pw_gid or user.pw_gid <= 0
             or user.pw_shell != SHELL or user.pw_dir != HOME):
         raise Refused(USER_FIX)
-    banned_gids = {g.gr_gid for n in DENIED_GROUPS if (g := optional(system.group, n)) is not None}
+    banned = {n: g.gr_gid for n in DENIED_GROUPS if (g := optional(system.group, n)) is not None}
     if system.mac:
-        # Directory Services can report implicit groups through getgrouplist.
+        # Staff may be implicit. Privileged groups are unsafe even through nesting.
         rows = ds_records(system, "/Groups", "GroupMembership")
-        forbidden = user.pw_gid in banned_gids or any(
-            row[0] in DENIED_GROUPS and name in row[1:] for row in rows)
+        forbidden = (user.pw_gid in banned.values()
+                     or any(row[0] in DENIED_GROUPS and name in row[1:] for row in rows)
+                     or any(mac_member(system, name, n) for n in sorted(banned.keys() - {"staff"})))
     else:
-        forbidden = bool(banned_gids.intersection(system.groups(name, user.pw_gid)))
+        forbidden = bool(set(banned.values()).intersection(system.groups(name, user.pw_gid)))
     if forbidden:
         raise Refused(USER_FIX)
     return user
