@@ -3,6 +3,7 @@
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
 ## Unreleased (v0.8.0)
+- **Build-user setup (#314):** one owner-run command checks and sets up the separate test user, scoped sudoers rule and private scratch directory on macOS and Linux. Preview with `--dry-run`.
 - **Private setup Doctor (#312):** check lifecycle and runner configs, GitHub App permissions and identities, the agent CLI and build user, service health, and the latest smoke status from one command.
 - **Dry-run baseline check (#310):** before a work job builds, changed cited files or an unavailable dry-run commit trigger one read-only readiness session. It uses the existing session when readiness is already on.
 - **Split lifecycle config (#285):** put `digest_config` in the private config. The public policy still accepts it for compatibility, and the private value wins if both files set it. Older installs refuse the private setting. Moving an existing public value is optional. Once every command that reads the private lifecycle config runs v0.8.0 or later (the service, watchdog, agent pool or runner, and any scheduled `digest.standup`), the launcher's first install is also v0.8.0 or later, and no upgrade is pending, the owner can move the value to the private config and restart the service.

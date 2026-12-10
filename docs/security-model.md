@@ -54,8 +54,8 @@ The file-read boundary covers Claude Code's file tools. Shell permissions match 
 
 Lifecycle and pool execution require top-level `build_user` and a matching
 build-owned scratch directory. Standalone runners without lifecycle may retain
-same-user tests by omitting it. [Installation](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
-describes Linux `useradd --system` and hidden macOS `dscl` service users (shell
+same-user tests by omitting it. The [owner setup script](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+creates a separate Linux or hidden macOS service account (shell
 `/usr/bin/false`, home `/var/empty`), plus the Linux
 [protected key files (#271)](v04-lifecycle-digest.md#private-app-authentication-and-first-identity-check).
 Protect the key user's home with `chmod 700 ~`. Tools must live outside that

@@ -342,8 +342,8 @@ and failed cleanup block verification. Only that run's group is killed as the
 build user; sudo itself is never signalled by the runner. A -9 return is blocked.
 Interrupted runs need owner reconciliation and cleanup as the build user.
 
-See [owner setup](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
-for Linux `useradd --system` and macOS hidden `dscl` service accounts with shell
+Use the [owner setup script](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+for Linux and macOS service accounts with shell
 `/usr/bin/false` and home `/var/empty`, the sudoers rule
 `<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env`, and `chmod 700 ~` for
 the key user. That rule excludes other users, root, direct shells and sudoedit;

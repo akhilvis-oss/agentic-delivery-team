@@ -443,19 +443,45 @@ The [Linux key-file authentication decision](https://github.com/akhilvis-oss/age
 records that setup. The key user runs the service and agent CLIs; a different build
 user runs required tests. Neither root nor the current user is accepted.
 
+From the fixed private export, preview the setup and then run it:
+
+```sh
+sudo python3 -I -B "$EXPORT/lifecycle/build_user.py" --dry-run
+sudo python3 -I -B "$EXPORT/lifecycle/build_user.py"
+```
+
+The script checks the account, sudoers include and scratch path before writing.
+It uses `SUDO_USER` as the key user. An administrator can use `--key-user` to
+name a different service user. The defaults are `adtbuild` on Linux,
+`_adtbuild` on macOS and `/var/lib/agentic-build` for scratch. Override
+them with `--build-user` or `--scratch`. On macOS the script chooses an
+unused UID and GID from 400–499 at setup time. A future macOS update could
+claim that ID. The Doctor would then report a failing build-user check.
+
+Use the printed config values and run the [Doctor](#check-the-private-setup)
+as the key user. Keep scratch outside all Git worktrees and agent homes.
+Keep the toolchain outside the key user's home, readable and executable by the
+build user and writable only by its maintainer. The separate account and sudoers
+rule do not isolate the network.
+
+### Manual fallback
+
 On Linux, create a service account (example name `adtbuild`):
 
 ```sh
-sudo useradd --system --no-create-home --home-dir /var/empty --shell /usr/bin/false adtbuild
+sudo useradd --system --user-group --no-create-home --home-dir /var/empty --shell /usr/bin/false adtbuild
 ```
 
-On macOS create a hidden service user using `dscl`. Choose an unused service UID
-and an appropriate existing group ID privately before replacing the placeholders:
+On macOS create a hidden service user with its own group using `dscl`. Choose an
+ID between 400 and 499 that is unused as both a UID and GID.
 
 ```sh
+sudo dscl . -create '/Groups/<BUILD_USER>'
+sudo dscl . -create '/Groups/<BUILD_USER>' PrimaryGroupID '<UNUSED_SERVICE_ID>'
 sudo dscl . -create '/Users/<BUILD_USER>'
-sudo dscl . -create '/Users/<BUILD_USER>' UniqueID '<UNUSED_SERVICE_UID>'
-sudo dscl . -create '/Users/<BUILD_USER>' PrimaryGroupID '<SERVICE_GROUP_ID>'
+sudo dscl . -create '/Users/<BUILD_USER>' Password '*'
+sudo dscl . -create '/Users/<BUILD_USER>' UniqueID '<UNUSED_SERVICE_ID>'
+sudo dscl . -create '/Users/<BUILD_USER>' PrimaryGroupID '<UNUSED_SERVICE_ID>'
 sudo dscl . -create '/Users/<BUILD_USER>' UserShell /usr/bin/false
 sudo dscl . -create '/Users/<BUILD_USER>' NFSHomeDirectory /var/empty
 sudo dscl . -create '/Users/<BUILD_USER>' IsHidden 1

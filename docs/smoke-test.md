@@ -25,8 +25,8 @@ a candidate, and the candidate service and each verification check again. The
 first upgrade to this version is manual: an older installed harness cannot test
 a candidate requiring these settings. See [upgrade steps](../UPGRADE.md).
 
-Follow [owner setup](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
-for a Linux `useradd --system` account or hidden macOS `dscl` service user, shell
+Use the [owner setup script](../INSTALL.md#separate-build-user-runner-pool-lifecycle-and-smoke-only)
+for a Linux or hidden macOS service account with shell
 `/usr/bin/false`, home `/var/empty`. The sudoers line is
 `<key_user> ALL=(<build_user>) NOPASSWD: /usr/bin/env`. It excludes other users,
 root, direct shells and sudoedit, but env can run any build-user program: no
