@@ -3,6 +3,7 @@
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
 ## Unreleased (v0.8.0)
+- **GitHub App setup (#316):** create each lifecycle App with an owner-run command that selects its permissions and stores its key in Keychain on macOS or a protected file on Linux.
 - **Build-user setup (#314):** one owner-run command checks and sets up the separate test user, scoped sudoers rule and private scratch directory on macOS and Linux. Preview with `--dry-run`.
 - **Private setup Doctor (#312):** check lifecycle and runner configs, GitHub App permissions and identities, the agent CLI and build user, service health, and the latest smoke status from one command.
 - **Dry-run baseline check (#310):** before a work job builds, changed cited files or an unavailable dry-run commit trigger one read-only readiness session. It uses the existing session when readiness is already on.
