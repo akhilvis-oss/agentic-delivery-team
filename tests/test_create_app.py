@@ -179,7 +179,10 @@ def test_listener_checks_host_path_state_and_is_single_use(monkeypatch, capsys):
     args = SimpleNamespace(paste=False)
     opener = FakeGithub([{"type": "User"}])
     http = request.build_opener(request.ProxyHandler({}))
-    monkeypatch.setattr(app, "BROWSER_WAIT", 5)
+    # Hosted macOS workers share CPUs with other test processes. The separate
+    # deadline test covers expiry, so allow this client time to get scheduled.
+    monkeypatch.setattr(app, "BROWSER_WAIT", 60)
+    request_timeout = 15
     events = {}
 
     def browser(redirect):
@@ -187,7 +190,7 @@ def test_listener_checks_host_path_state_and_is_single_use(monkeypatch, capsys):
         events["response"] = thread.submit(requests, redirect)
 
     def requests(redirect):
-        with http.open(redirect, timeout=2) as page:
+        with http.open(redirect, timeout=request_timeout) as page:
             html = page.read().decode()
             assert 'name="manifest"' in html and 'id="create"' in html
             assert "Continue to GitHub" in html and ".submit()" in html
@@ -204,11 +207,11 @@ def test_listener_checks_host_path_state_and_is_single_use(monkeypatch, capsys):
         ]
         for attempt in attempts:
             with pytest.raises(error.HTTPError) as denied:
-                http.open(attempt, timeout=2)
+                http.open(attempt, timeout=request_timeout)
             with denied.value as response:
                 assert response.code == 400
                 assert b"fixture-code" not in response.read()
-        with http.open(valid, timeout=2) as page:
+        with http.open(valid, timeout=request_timeout) as page:
             body = page.read()
             assert b"history.replaceState" in body and b"fixture-code" not in body
             assert page.headers["Referrer-Policy"] == "no-referrer"
@@ -216,8 +219,13 @@ def test_listener_checks_host_path_state_and_is_single_use(monkeypatch, capsys):
 
     monkeypatch.setattr(app.webbrowser, "open", browser)
     with ThreadPoolExecutor(1) as thread:
-        assert app.receive_code(args, opener, "example", "example/project", "fixture", {}) == "fixture-code"
-        valid = events["response"].result(timeout=3)
+        try:
+            code = app.receive_code(args, opener, "example", "example/project", "fixture", {})
+        finally:
+            # A browser-side assertion or socket failure should surface in CI.
+            if "response" in events:
+                valid = events["response"].result(timeout=request_timeout)
+    assert code == "fixture-code"
     with pytest.raises(error.URLError):
         http.open(valid, timeout=1)
     captured = capsys.readouterr()
