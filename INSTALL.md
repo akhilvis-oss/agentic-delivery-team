@@ -142,6 +142,41 @@ MIT notice with the copied code and never overwrite the project's own licence. `
 
 ## 3. Turn on the owner's selected features
 
+For a full lifecycle install, use the setup command from the fixed private export
+on a feature branch. The installing agent runs only `--plan`. The tool reads
+private files as the service user and prints field names, sources and statuses.
+Keep the inputs and private files out of the agent's session.
+
+~~~sh
+python3 -I -B "$EXPORT/lifecycle/setup.py" --checkout "$CHECKOUT" --private-dir "$PRIVATE_DIR" --plan
+~~~
+
+The owner runs the same command in their own Terminal as the service user.
+
+~~~sh
+python3 -I -B "$EXPORT/lifecycle/setup.py" --checkout "$CHECKOUT" --private-dir "$PRIVATE_DIR"
+~~~
+
+Omit `--private-dir` to use `~/.config/agentic-delivery`. If the build user or
+scratch directory is missing, run the printed build-user command as the owner
+and return to the service user's Terminal. On the first run, confirm the detected
+settings and enter the models, commit identity and test command. The setup writes
+the private files and updates the local policy, then stops at `profile.json`.
+
+Edit its three prompts and remove template placeholders from the optional scopes
+and deny patterns. Re-run to create missing Apps. Use `--paste` when the browser is
+on another machine. Use `--yes` for a non-interactive run when your choices and App
+settings are already present. The command reports any conflicting set value with
+values hidden. Use `--replace` only for a private setting you intend to replace.
+
+Install the Apps from the printed links, selecting only the intended repository.
+Follow the printed label, preflight and online Doctor commands. The setup runs
+the offline Doctor before handing back control. The service check may fail until
+you install the units. Submit the local policy through a PR. Automation stays
+blocked until the policy reaches the default branch.
+
+The manual setup below remains available.
+
 - **Review gate:** the owner merges the PR that installs the kit. On public repositories,
   the owner imports the manifest's Actions policy under **Settings → Actions → Policies**.
   Allow `pull_request_target` only for the two trusted workflow paths. Open a small test

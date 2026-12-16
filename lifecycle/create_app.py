@@ -449,6 +449,23 @@ def handover(role, location, app_id, slug, repository):
     print('python3 -I -B "$EXPORT/lifecycle/doctor.py" --config "$PRIVATE_CONFIG"')
 
 
+def create(args, *, show_handover=False):
+    """Create one App and return its ID, slug, and private key reference."""
+    if sys.platform not in {"darwin", "linux"}:
+        raise Refused("App setup requires macOS or Linux.")
+    repository, permissions = configuration(args.config, args.role)
+    name, location = locations(args, repository)
+    check_destination(location)
+    owner = repository.split("/")[0]
+    opener = request.build_opener(app_tokens.NoRedirect)
+    code = receive_code(args, opener, owner, repository, name, permissions)
+    app_id, slug, pem = credentials(exchange(opener, code), owner, permissions)
+    store_key(location, pem)
+    if show_handover:
+        handover(args.role, location, app_id, slug, repository)
+    return app_id, slug, location
+
+
 def main(argv=None):
     parser = UsageParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
@@ -460,17 +477,7 @@ def main(argv=None):
     parser.add_argument("--paste", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if sys.platform not in {"darwin", "linux"}:
-            raise Refused("App setup requires macOS or Linux.")
-        repository, permissions = configuration(args.config, args.role)
-        name, location = locations(args, repository)
-        check_destination(location)
-        owner = repository.split("/")[0]
-        opener = request.build_opener(app_tokens.NoRedirect)
-        code = receive_code(args, opener, owner, repository, name, permissions)
-        app_id, slug, pem = credentials(exchange(opener, code), owner, permissions)
-        store_key(location, pem)
-        handover(args.role, location, app_id, slug, repository)
+        create(args, show_handover=True)
     except Refused as failure:
         print(f"App setup refused. {failure}", file=sys.stderr)
         return 1
