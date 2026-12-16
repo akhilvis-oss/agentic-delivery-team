@@ -516,3 +516,51 @@ def test_private_fields_match_loader_and_setup_is_private_export_only():
     entries = core.read(setup_cli.EXPORT / "release-files.json")["entries"]
     (mapping,) = [entry for entry in entries if entry["source"] == "lifecycle/setup.py"]
     assert mapping["kind"] == "private" and mapping["destination"] == mapping["source"]
+
+
+def test_switching_to_default_during_version_probe_stops_before_writes(install, monkeypatch, capsys):
+    original = setup_cli.task_runner.check_cli
+
+    def switched(config):
+        install.branch = "main"
+        return original(config)
+
+    monkeypatch.setattr(setup_cli.task_runner, "check_cli", switched)
+    before = snapshot(install)
+    assert install.run() == 1
+    assert "Use a feature branch" in capsys.readouterr().err
+    assert snapshot(install) == before and not install.private.exists()
+
+
+def test_switching_to_default_in_app_browser_leaves_files_and_prints_handover(install, monkeypatch, capsys):
+    prepared_runners(install)
+    original = create_app.create
+
+    def switched(args):
+        result = original(args)
+        install.branch = "main"
+        return result
+
+    monkeypatch.setattr(create_app, "create", switched)
+    before = snapshot(install)
+    assert install.run() == 1
+    out = capsys.readouterr()
+    assert "Use a feature branch" in out.err and "No changes." in out.err
+    assert "Private app_auth.product" in out.out
+    assert snapshot(install) == before and install.apps == ["product"]
+
+
+def test_actor_conflict_after_browser_keeps_app_unconfigured_and_blocks_retry(install, capsys):
+    prepared_runners(install)
+    policy = core.read(install.policy)
+    policy["actors"]["product"] = "existing-product[bot]"
+    save(install.policy, policy)
+    before = snapshot(install)
+    assert install.run() == 1
+    out = capsys.readouterr()
+    assert "existing public policy value differs" in out.err
+    assert "Private app_auth.product" in out.out
+    assert snapshot(install) == before
+    assert install.run() == 1
+    assert "manual fallback" in capsys.readouterr().err
+    assert install.apps == ["product"] and snapshot(install) == before

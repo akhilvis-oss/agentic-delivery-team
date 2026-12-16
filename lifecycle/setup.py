@@ -91,6 +91,11 @@ class Snapshot:
             raise Refused("Configuration files must contain JSON objects.")
         return cls(path, raw, data, mode)
 
+    def verify(self):
+        found = self.read(self.path, optional=self.raw is None)
+        if found.raw != self.raw or found.mode != self.mode:
+            raise Refused("A file changed during setup. Review it and re-run.")
+
     def write(self, data, written):
         if self.raw is not None and same(data, self.data):
             return
@@ -105,9 +110,7 @@ class Snapshot:
             if self.raw is None:
                 os.link(name, self.path)
             else:
-                found = self.read(self.path)
-                if found.raw != self.raw or found.mode != self.mode:
-                    raise Refused("A file changed during setup. Review it and re-run.")
+                self.verify()
                 os.replace(name, self.path)
             written.append(self.path.name)
             self.raw, self.data = payload, deepcopy(data)
@@ -252,7 +255,7 @@ def git(checkout, *args, optional=False):
     return command(["git", *args], checkout, optional=optional)
 
 
-def feature_branch(files, policy):
+def feature_branch(files, policy, *, expected=None):
     if Path(git(files.checkout, "rev-parse", "--show-toplevel")).resolve() != files.checkout:
         raise Refused("Choose the root directory of the checkout.")
     branch = git(files.checkout, "symbolic-ref", "--quiet", "--short", "HEAD", optional=True)
@@ -261,6 +264,9 @@ def feature_branch(files, policy):
     default = default.removeprefix("origin/") if default else policy.get("base_branch", "main")
     if not branch or branch == default:
         raise Refused("Use a feature branch with an attached HEAD.")
+    if expected is not None and branch != expected:
+        raise Refused("The feature branch changed during setup. Review it and re-run.")
+    return branch
 
 
 def confirm(label, value, yes, *, alternate=None):
@@ -510,21 +516,30 @@ def runner_settings(files, base, runners, template, repository, yes, replace):
     return prepared
 
 
-def publish_apps(args_list, config, data, policy, public, written):
+def publish_apps(args_list, snapshots, data, policy, check_branch, written):
+    public, config, *_ = snapshots
     for args in args_list:
         role = args.role
+        check_branch()
+        for snapshot in snapshots:
+            snapshot.verify()
         try:
             app_id, slug, location = create_app.create(args)
         except create_app.Refused:
             raise Refused(f"App creation stopped. {FALLBACK}") from None
         try:
+            check_branch()
+            public.verify()
+            updated_policy = deepcopy(policy)
+            policy_field(updated_policy, role, f"{slug}[bot]", f"<{role.upper()}_BOT_LOGIN>", role=role)
             data["app_auth"][role] = {"app_id": app_id, **location}
             config.write(data, written)
             print(f"Public actors.{role} = {slug}[bot]")
             print(f"Install https://github.com/apps/{slug}/installations/new")
             print("Choose Only select repositories and pick the intended repository.")
-            policy_field(policy, role, f"{slug}[bot]", f"<{role.upper()}_BOT_LOGIN>", role=role)
-            write_policy(public, policy, written)
+            check_branch()
+            write_policy(public, updated_policy, written)
+            policy = updated_policy
         except (Exception, KeyboardInterrupt):
             create_app.handover(role, location, app_id, slug, policy["repository"])
             raise
@@ -556,7 +571,11 @@ def run(args, written):
             plan(snapshots, templates)
             return
         lifecycle_template, runner_template, profile_template, _ = templates
-        feature_branch(files, public.data)
+        branch = feature_branch(files, public.data)
+
+        def check_branch():
+            feature_branch(files, public.data, expected=branch)
+
         confirm("Platform", sys.platform, args.yes)
         repository, owner = detect_repository(files, args.yes)
         data = private_lifecycle(files, config.data, lifecycle_template, args.replace)
@@ -587,6 +606,9 @@ def run(args, written):
         main_data, primary_data = runner_settings(
             files, runner.data, (runner, primary), runner_template, repository, args.yes, args.replace,
         )
+        check_branch()
+        for snapshot in snapshots:
+            snapshot.verify()
         if not exists:
             files.root.mkdir(parents=True, mode=0o700, exist_ok=False)
             files.root.chmod(0o700)
@@ -600,7 +622,7 @@ def run(args, written):
             print("Open a PR for the policy. Automation waits for it on the default branch.")
             return
         print("Keep setup output private.")
-        publish_apps(apps, config, data, policy, public, written)
+        publish_apps(apps, snapshots, data, policy, check_branch, written)
         handover(config.path)
 
 
