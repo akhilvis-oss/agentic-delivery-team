@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -376,13 +378,13 @@ def test_partial_fill_rewrites_only_changed_file(install, capsys, monkeypatch):
     calls = []
     original = os.replace
 
-    def replace(source, target):
+    def replace(source, target, **kwargs):
         calls.append(target)
-        return original(source, target)
+        return original(source, target, **kwargs)
 
     monkeypatch.setattr(os, "replace", replace)
     assert install.run("--yes") == 0
-    assert calls == [primary]
+    assert calls == [primary.name]
     assert core.read(primary)["reviewer_model"] == "fixture-reviewer"
     for path, original_state in before.items():
         if path != primary:
@@ -564,3 +566,53 @@ def test_actor_conflict_after_browser_keeps_app_unconfigured_and_blocks_retry(in
     assert install.run() == 1
     assert "manual fallback" in capsys.readouterr().err
     assert install.apps == ["product"] and snapshot(install) == before
+
+
+def test_isolated_setup_plan_runs_from_fixed_release_export(tmp_path):
+    source = setup_cli.EXPORT
+    export = tmp_path / "export"
+    for entry in core.read(source / "release-files.json")["entries"]:
+        if entry["kind"] in {"framework", "private"}:
+            path = export / entry["source"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / entry["source"], path)
+    checkout = tmp_path / "checkout"
+    policy = checkout / setup_cli.POLICY
+    save(policy, core.read(source / "templates/task-lifecycle.example.json"))
+    private = tmp_path / "private"
+    # The child simulates a service user, including when this test runs as root.
+    launch = ("import os, runpy, sys; os.geteuid = lambda: 12345; sys.argv = sys.argv[1:]; "
+              "runpy.run_path(sys.argv[0], run_name='__main__')")
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", launch, str(export / "lifecycle/setup.py"),
+         "--checkout", str(checkout), "--private-dir", str(private), "--plan"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ".github/task-lifecycle.json\trepository\tdetected\tplaceholder" in result.stdout
+    assert "primary-runner.json\tworker_model\towner\tmissing" in result.stdout
+    assert not private.exists()
+
+
+@pytest.mark.parametrize("use_link", [False, True])
+def test_policy_directory_must_remain_the_one_read_before_prompts(install, monkeypatch, capsys, use_link):
+    parent = install.policy.parent
+    saved = parent.with_name("original-policy-directory")
+    before = install.policy.read_bytes(), install.policy.stat().st_mode
+    original = setup_cli.task_runner.check_cli
+
+    def directory_changed(config):
+        parent.rename(saved)
+        if use_link:
+            parent.symlink_to(saved, target_is_directory=True)
+        else:
+            parent.mkdir()
+            shutil.copy2(saved / install.policy.name, install.policy)
+        return original(config)
+
+    monkeypatch.setattr(setup_cli.task_runner, "check_cli", directory_changed)
+    assert install.run() == 1
+    assert "No changes." in capsys.readouterr().err
+    assert (install.policy.read_bytes(), install.policy.stat().st_mode) == before
+    assert (saved / install.policy.name).read_bytes() == before[0]
+    assert not install.private.exists()

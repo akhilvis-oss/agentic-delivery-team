@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import stat
@@ -64,58 +65,91 @@ def present(value):
     return status(value) == "set"
 
 
+@contextmanager
+def directory(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except NotADirectoryError:
+        raise Refused("A configuration directory changed during setup. Review it and re-run.") from None
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def directory_id(fd):
+    info = os.fstat(fd)
+    return info.st_dev, info.st_ino
+
+
 @dataclass
 class Snapshot:
     path: Path
     raw: bytes | None
     data: dict
     mode: int
+    parent_id: tuple | None
 
     @classmethod
     def read(cls, path, *, optional=False, private=False):
+        parent_id = None
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with directory(path.parent) as parent:
+                parent_id = directory_id(parent)
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(source.fileno())
+                    mode = stat.S_IMODE(info.st_mode)
+                    if (not stat.S_ISREG(info.st_mode)
+                            or (private and (mode != 0o600 or info.st_uid != os.geteuid()))):
+                        raise Refused("Configuration files must be regular files and private files must be owner-only (0600).")
+                    raw = source.read()
         except FileNotFoundError:
             if optional:
-                return cls(path, None, {}, 0o600)
+                return cls(path, None, {}, 0o600, parent_id)
             raise
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(source.fileno())
-            mode = stat.S_IMODE(info.st_mode)
-            if (not stat.S_ISREG(info.st_mode)
-                    or (private and (mode != 0o600 or info.st_uid != os.geteuid()))):
-                raise Refused("Configuration files must be regular files and private files must be owner-only (0600).")
-            raw = source.read()
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise Refused("Configuration files must contain JSON objects.")
-        return cls(path, raw, data, mode)
+        return cls(path, raw, data, mode, parent_id)
 
     def verify(self):
         found = self.read(self.path, optional=self.raw is None)
-        if found.raw != self.raw or found.mode != self.mode:
-            raise Refused("A file changed during setup. Review it and re-run.")
+        if (found.parent_id, found.raw, found.mode) != (self.parent_id, self.raw, self.mode):
+            raise Refused("A file or its directory changed during setup. Review it and re-run.")
 
     def write(self, data, written):
         if self.raw is not None and same(data, self.data):
             return
         payload = encoded(data)
-        fd, name = tempfile.mkstemp(prefix=".setup-", dir=self.path.parent)
-        try:
-            with os.fdopen(fd, "wb") as output:
-                os.fchmod(output.fileno(), self.mode)
-                output.write(payload)
-                output.flush()
-                os.fsync(output.fileno())
-            if self.raw is None:
-                os.link(name, self.path)
-            else:
-                self.verify()
-                os.replace(name, self.path)
-            written.append(self.path.name)
-            self.raw, self.data = payload, deepcopy(data)
-        finally:
-            Path(name).unlink(missing_ok=True)
+        with directory(self.path.parent) as parent:
+            parent_id = directory_id(parent)
+            if self.parent_id is not None and parent_id != self.parent_id:
+                raise Refused("A configuration directory changed during setup. Review it and re-run.")
+            temporary = ".setup-" + secrets.token_hex(16)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=parent)
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    os.fchmod(output.fileno(), self.mode)
+                    output.write(payload)
+                    output.flush()
+                    os.fsync(output.fileno())
+                if self.raw is None:
+                    with directory(self.path.parent) as current:
+                        if directory_id(current) != parent_id:
+                            raise Refused("A configuration directory changed during setup. Review it and re-run.")
+                    os.link(temporary, self.path.name, src_dir_fd=parent, dst_dir_fd=parent)
+                else:
+                    self.verify()
+                    os.replace(temporary, self.path.name, src_dir_fd=parent, dst_dir_fd=parent)
+                written.append(self.path.name)
+                self.raw, self.data, self.parent_id = payload, deepcopy(data), parent_id
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
 
 
 @dataclass(frozen=True)

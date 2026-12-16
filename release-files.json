@@ -307,6 +307,12 @@
       "feature": "lifecycle"
     },
     {
+      "source": "templates/task-lifecycle.example.json",
+      "destination": "templates/task-lifecycle.example.json",
+      "kind": "private",
+      "owner_action": "Include the unfilled policy example in the fixed private release export for setup."
+    },
+    {
       "source": "templates/agentic-kit.example.json",
       "destination": ".github/agentic-kit.json",
       "kind": "adopter",
