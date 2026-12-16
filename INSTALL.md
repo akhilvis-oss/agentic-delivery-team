@@ -201,13 +201,43 @@ deadline, and 2 for invalid arguments.
 
 ### GitHub Apps and service
 
+From the fixed private export, run the command once for each role. The private
+config must point at your public policy and main runner config. The policy can
+still have the App login placeholders.
+
+~~~sh
+python3 -I -B "$EXPORT/lifecycle/create_app.py" --config "$PRIVATE_CONFIG" --role product
+python3 -I -B "$EXPORT/lifecycle/create_app.py" --config "$PRIVATE_CONFIG" --role runner
+~~~
+
+On macOS, use the account that will run the service. The command stores the key
+in its Keychain and defaults the item name and account to the App name. On Linux
+or WSL2, add `--key-file` with an absolute path in a protected Linux folder outside
+every checkout. Use a separate destination for each App.
+
+Sign in to GitHub and click **Create GitHub App** in the form. For a browser on
+another machine, add `--paste`, open the HTML file the command prints and paste
+the localhost URL that fails to load back into the terminal. The terminal keeps
+the pasted URL hidden and removes the temporary form at the end.
+
+Use the printed install link to select only the target repository. Copy the
+printed private settings to the private config and the actor mapping to the
+public policy. Keep the private settings out of the policy and the PR. Once
+both Apps are installed and configured, run the printed Doctor command, then
+continue with steps 4 and 5 below.
+
+#### Manual fallback
+
+Use steps 1–3 if you are creating the Apps manually or recovering after GitHub
+creates an App and the command cannot store its key.
+
 1. **Create two Apps, one Product and one Runner.** In the account or organization that
    owns the target repository, open **Settings → Developer settings → GitHub Apps →
    New GitHub App**. Give each App a distinct name and use the target repository's URL
    as its **Homepage URL**. Turn off **Active** under **Webhook** and choose **Only on
    this account**. Under **Repository permissions**, use the [App permissions
-   table](#app-permissions). Create each App, then choose **Generate a private key**
-   in its settings. [GitHub App registration guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   table](#app-permissions). Create each App, then open **Credentials → Key pairs →
+   New key** in its settings. [GitHub App registration guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
 2. **Install each App on the one repository.** In the App settings, click **Install App**
    and **Only select repositories**, select the target repository and install.
    After editing permissions, accept the updated permissions on the installation.
