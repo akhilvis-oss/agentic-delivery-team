@@ -666,6 +666,9 @@ def run(args, written):
             try:
                 for path in missing:
                     path.mkdir(mode=0o700)
+                    # Linux may inherit setgid from the parent.
+                    with directory(path) as fd:
+                        os.fchmod(fd, 0o700)
             finally:
                 os.umask(original_mask)
         write_policy(public, policy, written)

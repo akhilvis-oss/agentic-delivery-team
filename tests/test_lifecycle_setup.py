@@ -654,3 +654,38 @@ def test_first_run_refuses_writable_private_ancestor_before_writes(install, caps
     assert stat.S_IMODE(existing_parent.stat().st_mode) == mode
     assert not install.private.parent.exists()
     assert install.probes == install.destinations == install.apps == []
+
+
+@pytest.mark.parametrize("install", [(".config", "framework", "private")], indirect=True)
+def test_first_run_clears_inherited_setgid_on_new_directories(install, monkeypatch):
+    existing_parent = install.private.parents[1]
+    existing_parent.mkdir(mode=0o755)
+    existing_parent.chmod(0o755)
+    created = (install.private.parent, install.private)
+    setgid = {existing_parent.stat().st_ino}
+    mkdir, path_stat, fchmod = Path.mkdir, Path.stat, os.fchmod
+
+    def report_mode(path, *args, **kwargs):
+        info = path_stat(path, *args, **kwargs)
+        if info.st_ino in setgid:
+            return os.stat_result((info.st_mode | stat.S_ISGID, *info[1:]))
+        return info
+
+    def inherit_mode(path, *args, **kwargs):
+        mkdir(path, *args, **kwargs)
+        if path in created and path.parent.stat().st_mode & stat.S_ISGID:
+            setgid.add(path.stat().st_ino)
+
+    def set_mode(fd, mode):
+        fchmod(fd, mode)
+        if not mode & stat.S_ISGID:
+            setgid.discard(os.fstat(fd).st_ino)
+
+    # Model Linux's setgid inheritance for the fixture on either host.
+    monkeypatch.setattr(Path, "stat", report_mode)
+    monkeypatch.setattr(Path, "mkdir", inherit_mode)
+    monkeypatch.setattr(os, "fchmod", set_mode)
+
+    assert install.run() == 0
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in created)
+    assert stat.S_IMODE(existing_parent.stat().st_mode) == 0o2755
