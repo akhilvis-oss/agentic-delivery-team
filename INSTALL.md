@@ -162,6 +162,8 @@ scratch directory is missing, run the printed build-user command as the owner
 and return to the service user's Terminal. On the first run, confirm the detected
 settings and enter the models, commit identity and test command. The setup writes
 the private files and updates the local policy, then stops at `profile.json`.
+It creates missing directories along the private path with mode 0700. An existing
+group- or world-writable ancestor stops setup before it writes any files.
 
 Edit its three prompts and remove template placeholders from the optional scopes
 and deny patterns. Re-run to create missing Apps. Use `--paste` when the browser is

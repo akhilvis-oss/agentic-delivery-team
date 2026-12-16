@@ -37,9 +37,9 @@ def save(path, data, mode=0o600):
 
 
 @pytest.fixture
-def install(tmp_path, monkeypatch):
+def install(tmp_path, monkeypatch, request):
     checkout = tmp_path.resolve() / "checkout"
-    private = checkout.parent / "private"
+    private = checkout.parent.joinpath(*getattr(request, "param", ("private",)))
     policy = checkout / setup_cli.POLICY
     template = core.read(setup_cli.EXPORT / "templates/task-lifecycle.example.json")
     save(policy, template, mode=0o640)
@@ -65,11 +65,17 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_cli.pwd, "getpwnam", user)
     monkeypatch.setattr(setup_cli.pwd, "getpwuid", lambda _: SimpleNamespace(pw_name="fixture-user"))
     original_lstat = Path.lstat
+    fixture_ancestors = set(checkout.parent.parents)
 
     def lstat(path):
         if str(path) == "/var/lib/agentic-build":
             return SimpleNamespace(st_mode=(stat.S_IFDIR | 0o700), st_uid=54321)
-        return original_lstat(path)
+        info = original_lstat(path)
+        # pytest may put the fixture below a shared system temp directory.
+        # Model a service home there while keeping all fixture modes real.
+        if path in fixture_ancestors and info.st_mode & 0o022:
+            return os.stat_result((info.st_mode & ~0o022, *info[1:]))
+        return info
 
     monkeypatch.setattr(Path, "lstat", lstat)
 
@@ -616,3 +622,35 @@ def test_policy_directory_must_remain_the_one_read_before_prompts(install, monke
     assert (install.policy.read_bytes(), install.policy.stat().st_mode) == before
     assert (saved / install.policy.name).read_bytes() == before[0]
     assert not install.private.exists()
+
+
+@pytest.mark.parametrize("install", [(".config", "framework", "private")], indirect=True)
+def test_first_run_creates_all_missing_private_directories_with_0700(install):
+    directories = (install.private, install.private.parent, install.private.parents[1])
+    assert all(not path.exists() for path in directories)
+    original_mask = os.umask(0o002)
+    try:
+        assert install.run() == 0
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in directories)
+        assert os.umask(0o002) == 0o002
+    finally:
+        os.umask(original_mask)
+    assert install.destinations == install.apps == []
+
+
+@pytest.mark.parametrize("install", [(".config", "framework", "private")], indirect=True)
+@pytest.mark.parametrize("mode", [0o775, 0o707])
+def test_first_run_refuses_writable_private_ancestor_before_writes(install, capsys, mode):
+    existing_parent = install.private.parents[1]
+    existing_parent.mkdir()
+    existing_parent.chmod(mode)
+    before = snapshot(install)
+
+    assert install.run() == 1
+
+    out = capsys.readouterr()
+    assert "group- or world-writable" in out.err and "No changes." in out.err
+    assert snapshot(install) == before
+    assert stat.S_IMODE(existing_parent.stat().st_mode) == mode
+    assert not install.private.parent.exists()
+    assert install.probes == install.destinations == install.apps == []

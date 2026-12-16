@@ -170,6 +170,21 @@ class Files:
         ))
 
 
+def missing_private_directories(path):
+    missing = []
+    for ancestor in (path, *path.parents):
+        try:
+            mode = ancestor.lstat().st_mode
+        except FileNotFoundError:
+            missing.append(ancestor)
+            continue
+        if not stat.S_ISDIR(mode):
+            raise Refused("The private directory and its ancestors must be directories.")
+        if mode & 0o022:
+            raise Refused("An existing private directory or ancestor is group- or world-writable.")
+    return missing[::-1]
+
+
 @contextmanager
 def private_root(path, *, lock):
     try:
@@ -598,6 +613,8 @@ def run(args, written):
             or any(parent.exists() and files.checkout.samefile(parent)
                    for parent in (files.root, *files.root.parents))):
         raise Refused("Choose a private directory outside the checkout.")
+    if not args.plan:
+        missing_private_directories(files.root)
     templates = template_values()
     with private_root(files.root, lock=not args.plan) as exists:
         public, config, runner, primary, profile = snapshots = files.load()
@@ -643,9 +660,14 @@ def run(args, written):
         check_branch()
         for snapshot in snapshots:
             snapshot.verify()
-        if not exists:
-            files.root.mkdir(parents=True, mode=0o700, exist_ok=False)
-            files.root.chmod(0o700)
+        missing = missing_private_directories(files.root)
+        if missing:
+            original_mask = os.umask(0o077)
+            try:
+                for path in missing:
+                    path.mkdir(mode=0o700)
+            finally:
+                os.umask(original_mask)
         write_policy(public, policy, written)
         runner.write(main_data, written)
         primary.write(primary_data, written)
