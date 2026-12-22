@@ -222,6 +222,7 @@ def test_render_keeps_python_symlink_escaping_and_is_idempotent(machine, capsys)
     assert machine.config.read_bytes() == b"fixture bytes\n"
     assert not machine.destination.exists()
     assert not (machine.private / "logs").exists()
+    assert all(event[0] not in {"launchctl", "systemctl"} for event in machine.events)
     output = capsys.readouterr()
     assert str(machine.config) not in output.out
     assert "private diagnostic" not in (output.out + output.err)
@@ -520,3 +521,65 @@ def test_linux_units_pass_real_verifier_where_available(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     assert units.verify(manager, sorted(home.iterdir()))
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_timed_out_launchctl_probe_refuses_to_bootstrap_or_replace(machine, monkeypatch, capsys, replacement):
+    if not machine.mac:
+        pytest.skip("launchctl status failure")
+    if replacement:
+        seed(machine, different=True, active=True)
+    before = snapshot(machine)
+    original = subprocess.run
+
+    def timeout_probe(argv, **kwargs):
+        stop_attempted = any("bootout" in event for event in machine.events)
+        if argv[:2] == ["launchctl", "print"] and (not replacement or stop_attempted):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", timeout_probe)
+    args = ("--replace",) if replacement else ()
+    assert machine.run("--install", *args) == 1
+    assert actions(machine) == (("bootout",) if replacement else ())
+    if replacement:
+        assert all(snapshot(machine)[key] == val for key, val in before.items())
+        assert units.STOP_FAILED in capsys.readouterr().err
+
+
+def test_replace_rechecks_active_build_after_watchdog_stops(machine, monkeypatch, capsys):
+    seed(machine, different=True, active=True)
+    before = snapshot(machine)
+    original = subprocess.run
+
+    def start_job_after_stop(argv, **kwargs):
+        result = original(argv, **kwargs)
+        if ("bootout" in argv or "disable" in argv) and "watchdog" in argv[-1]:
+            machine.jobs = [{"status": "running_worker"}]
+        return result
+
+    monkeypatch.setattr(subprocess, "run", start_job_after_stop)
+    assert machine.run("--install", "--replace") == 1
+    assert machine.serving and machine.manager.serve in machine.active
+    assert actions(machine) == (("bootout",) if machine.mac else ("disable",))
+    assert all(snapshot(machine)[key] == val for key, val in before.items())
+    assert "A lifecycle build started" in capsys.readouterr().err
+
+
+def test_render_normalizes_matching_units_to_0600_without_changing_bytes_or_mtime(machine):
+    assert machine.run() == 0
+    path = machine.private / "units" / machine.manager.serve
+    path.chmod(0o644)
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert machine.run() == 0
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+def test_identical_replace_is_ordinary_install_even_with_running_build(machine):
+    seed(machine, active=True)
+    machine.jobs = [{"status": "running_worker"}]
+    before = snapshot(machine)
+    assert machine.run("--install", "--replace") == 0
+    assert actions(machine) == (() if machine.mac else ("daemon-reload",))
+    assert all(snapshot(machine)[key] == val for key, val in before.items())

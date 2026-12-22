@@ -54,6 +54,10 @@ class Refused(Exception):
     """Fixed diagnostics for the owner."""
 
 
+class ProbeUnavailable(Refused):
+    """A manager probe could not establish whether a unit is loaded."""
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, "Invalid units arguments. Run units.py --help.\n")
@@ -107,7 +111,7 @@ def command(argv, *, env=None, timeout=60):
                               timeout=timeout, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL).returncode
     except (OSError, subprocess.SubprocessError):
-        return 1
+        return None
 
 
 def probe_tls(python, home):
@@ -115,7 +119,7 @@ def probe_tls(python, home):
     if code == 3:
         raise Refused("This Python cannot verify GitHub's certificate. Re-run with the Python the service "
                       "should use; see INSTALL.md#python-certificates. No changes.")
-    if code:
+    if code != 0:
         raise Refused("GitHub is unreachable from this Python. No changes.")
 
 
@@ -146,14 +150,21 @@ class Manager:
 
     def loaded(self, name, *, timeout=10):
         if self.mac:
-            return command(["launchctl", "print", self.job(name)], timeout=timeout) == 0
-        if name == self.watchdog_service:
-            name = self.watchdog
-        return command(["systemctl", "--user", "is-active", name], timeout=timeout) == 0
+            code = command(["launchctl", "print", self.job(name)], timeout=timeout)
+        else:
+            if name == self.watchdog_service:
+                name = self.watchdog
+            code = command(["systemctl", "--user", "is-active", name], timeout=timeout)
+        if code is None:
+            raise ProbeUnavailable("The user unit manager could not confirm unit status.")
+        return code == 0
 
     def start(self, name):
-        if self.loaded(name):
-            return True
+        try:
+            if self.loaded(name):
+                return True
+        except ProbeUnavailable:
+            return False
         print(f"Starting {name}.")
         if self.mac:
             return command(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(self.destination / name)]) == 0
@@ -167,8 +178,11 @@ class Manager:
             deadline = time.monotonic() + 10
             if command(["launchctl", "bootout", self.job(name)], timeout=10) == 0:
                 while (remaining := deadline - time.monotonic()) > 0:
-                    if not self.loaded(name, timeout=remaining):
-                        return
+                    try:
+                        if not self.loaded(name, timeout=remaining):
+                            return
+                    except ProbeUnavailable:
+                        break
                     time.sleep(min(0.25, remaining))
         else:
             if installed is None and not self.loaded(name):
@@ -226,8 +240,17 @@ def read_unit_at(directory, name):
         return source.read()
 
 
-def publish(path, content, expected):
+def publish(path, content, expected, *, rendered=False):
     if content == expected:
+        if rendered:
+            with setup.directory(path.parent) as directory:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or source.read() != expected:
+                        raise Refused("A unit changed during setup. Review the unit and re-run.")
+                    if stat.S_IMODE(info.st_mode) != 0o600:
+                        os.fchmod(fd, 0o600)
         return
     with setup.directory(path.parent) as directory:
         temporary = ".units-" + secrets.token_hex(16)
@@ -302,13 +325,17 @@ def show_plan(manager, available, content, installed, rendered, alerts):
         print(NO_MANAGER)
 
 
+def running_build(cfg):
+    return any(job["status"].startswith("running_") for job in service.jobs(cfg))
+
+
 def check_install(manager, available, cfg, replace, differs):
     if differs and not replace:
         raise Refused("Installed units differ. Use --replace. Nothing installed.")
     if service.serving(Path(cfg["state_dir"])):
         if not available or not manager.loaded(manager.serve):
             raise Refused("A lifecycle service is already running for this state. Stop it first. No changes.")
-        if replace and any(job["status"].startswith("running_") for job in service.jobs(cfg)):
+        if replace and differs and running_build(cfg):
             raise Refused("A lifecycle build is running. Wait for it to finish. No changes.")
 
 
@@ -367,6 +394,8 @@ def install(manager, content, installed, cfg, config, path, replace, alerts):
     if replace:
         check_install(manager, True, cfg, True, True)
         manager.stop(manager.watchdog, installed[manager.watchdog])
+        if service.serving(Path(cfg["state_dir"])) and running_build(cfg):
+            raise Refused("A lifecycle build started after the watchdog stopped. Re-run after the build finishes.")
         manager.stop(manager.serve, installed[manager.serve])
         if manager.mac and installed[manager.watchdog] is not None:
             print(f"Removing {manager.watchdog}.")
@@ -385,7 +414,7 @@ def install(manager, content, installed, cfg, config, path, replace, alerts):
             publish(destination / name, data, installed[name])
     if not manager.mac:
         print("Reloading the systemd user manager.")
-        if command(["systemctl", "--user", "daemon-reload"]):
+        if command(["systemctl", "--user", "daemon-reload"]) != 0:
             raise Refused(START_FAILED)
 
     try:
@@ -393,7 +422,10 @@ def install(manager, content, installed, cfg, config, path, replace, alerts):
         if not manager.start(manager.serve):
             raise Refused(START_FAILED)
         print("Waiting for the first completed poll.")
-        result = wait_for_poll(manager, cfg, started)
+        try:
+            result = wait_for_poll(manager, cfg, started)
+        except ProbeUnavailable:
+            result = 1
         if result == 0:
             if manager.mac and installed[manager.watchdog] != content[manager.watchdog]:
                 print(f"Installing {manager.watchdog}.")
@@ -467,8 +499,10 @@ def prepare(args, manager, cfg, kit, config, python, path):
     content = render(manager, kit, config, python, path)
     root = config.parent / "units"
     rendered = {name: read_unit(root / name) for name in content}
-    installed = {name: read_unit(manager.destination / name) for name in content}
-    available = manager.available()
+    installed, available = {}, False
+    if args.plan or args.install:
+        installed = {name: read_unit(manager.destination / name) for name in content}
+        available = manager.available()
     alerts = "heartbeat_alert_seconds" in cfg
     if args.plan:
         show_plan(manager, available, content, installed, rendered, alerts)
@@ -488,7 +522,7 @@ def prepare(args, manager, cfg, kit, config, python, path):
         check_install(manager, available, cfg, args.replace, differs)
     make_directories(root)
     for name, data in content.items():
-        publish(root / name, data, rendered[name])
+        publish(root / name, data, rendered[name], rendered=True)
     if not verify(manager, [root / name for name in content]):
         raise Refused(VERIFY_FAILED)
     if not args.install:
