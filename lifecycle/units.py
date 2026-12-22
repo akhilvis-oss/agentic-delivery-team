@@ -170,11 +170,13 @@ class Manager:
             return command(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(self.destination / name)]) == 0
         return command(["systemctl", "--user", "enable", "--now", name]) == 0
 
-    def stop(self, name, installed):
+    def stop(self, name, installed, *, before_stop=None):
+        if (self.mac or installed is None) and not self.loaded(name):
+            return
+        print(f"Stopping {name}.")
+        if before_stop is not None:
+            before_stop()
         if self.mac:
-            if not self.loaded(name):
-                return
-            print(f"Stopping {name}.")
             deadline = time.monotonic() + 10
             if command(["launchctl", "bootout", self.job(name)], timeout=10) == 0:
                 while (remaining := deadline - time.monotonic()) > 0:
@@ -185,9 +187,6 @@ class Manager:
                         break
                     time.sleep(min(0.25, remaining))
         else:
-            if installed is None and not self.loaded(name):
-                return
-            print(f"Stopping {name}.")
             action = ["disable", "--now"] if name == self.watchdog else ["stop"]
             if command(["systemctl", "--user", *action, name]) == 0:
                 return
@@ -394,9 +393,12 @@ def install(manager, content, installed, cfg, config, path, replace, alerts):
     if replace:
         check_install(manager, True, cfg, True, True)
         manager.stop(manager.watchdog, installed[manager.watchdog])
-        if service.serving(Path(cfg["state_dir"])) and running_build(cfg):
-            raise Refused("A lifecycle build started after the watchdog stopped. Re-run after the build finishes.")
-        manager.stop(manager.serve, installed[manager.serve])
+
+        def check_new_build():
+            if service.serving(Path(cfg["state_dir"])) and running_build(cfg):
+                raise Refused("A lifecycle build started after the watchdog stopped. Re-run after the build finishes.")
+
+        manager.stop(manager.serve, installed[manager.serve], before_stop=check_new_build)
         if manager.mac and installed[manager.watchdog] is not None:
             print(f"Removing {manager.watchdog}.")
             with setup.directory(destination) as directory:

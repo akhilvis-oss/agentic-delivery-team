@@ -583,3 +583,24 @@ def test_identical_replace_is_ordinary_install_even_with_running_build(machine):
     assert machine.run("--install", "--replace") == 0
     assert actions(machine) == (() if machine.mac else ("daemon-reload",))
     assert all(snapshot(machine)[key] == val for key, val in before.items())
+
+
+def test_replace_rechecks_build_after_final_serve_status_probe(machine, monkeypatch, capsys):
+    if not machine.mac:
+        pytest.skip("launchctl status ordering")
+    seed(machine, different=True, active=True)
+    prior = snapshot(machine)
+    original = subprocess.run
+
+    def start_job_during_serve_probe(argv, **kwargs):
+        result = original(argv, **kwargs)
+        if (argv == ["launchctl", "print", machine.manager.job(machine.manager.serve)]
+                and any("bootout" in event and "watchdog" in event[-1] for event in machine.events)):
+            machine.jobs = [{"status": "running_worker"}]
+        return result
+
+    monkeypatch.setattr(subprocess, "run", start_job_during_serve_probe)
+    assert machine.run("--install", "--replace") == 1
+    assert "A lifecycle build started" in capsys.readouterr().err
+    assert machine.serving and actions(machine) == ("bootout",)
+    assert all(snapshot(machine)[key] == value for key, value in prior.items())
