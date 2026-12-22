@@ -109,6 +109,12 @@
       "owner_action": "Include in the fixed private release export."
     },
     {
+      "source": "lifecycle/setup.py",
+      "destination": "lifecycle/setup.py",
+      "kind": "private",
+      "owner_action": "Include in the fixed private release export."
+    },
+    {
       "source": "lifecycle/smoke.py",
       "destination": "lifecycle/smoke.py",
       "kind": "framework"
@@ -299,6 +305,12 @@
       "destination": ".github/task-lifecycle.json",
       "kind": "adopter",
       "feature": "lifecycle"
+    },
+    {
+      "source": "templates/task-lifecycle.example.json",
+      "destination": "templates/task-lifecycle.example.json",
+      "kind": "private",
+      "owner_action": "Include the unfilled policy example in the fixed private release export for setup."
     },
     {
       "source": "templates/agentic-kit.example.json",
