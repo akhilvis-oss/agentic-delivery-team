@@ -173,8 +173,16 @@ values hidden. Use `--replace` only for a private setting you intend to replace.
 
 Install the Apps from the printed links, selecting only the intended repository.
 Follow the printed label, preflight and online Doctor commands. The setup runs
-the offline Doctor before handing back control. The service check may fail until
-you install the units. Submit the local policy through a PR. Automation stays
+the offline Doctor before handing back control. The service check may fail until you install the units.
+Set `PYTHON` to the absolute Python the service should use.
+
+~~~sh
+"$PYTHON" -I -B "$EXPORT/lifecycle/units.py" --config "$PRIVATE_CONFIG" --plan
+"$PYTHON" -I -B "$EXPORT/lifecycle/units.py" --config "$PRIVATE_CONFIG" --install
+~~~
+
+Run `--install` as the service user to install and start the service and watchdog.
+Use the same Terminal on later runs so the unit PATH matches. Submit the local policy through a PR. Automation stays
 blocked until the policy reaches the default branch.
 
 The manual setup below remains available.
@@ -235,6 +243,12 @@ agent/cli SKIP Runner config unavailable
 The final line counts passes, failures and skips. Exit codes are 0 when nothing
 failed, 1 for a setup failure, 75 for transient failures or the 110-second
 deadline, and 2 for invalid arguments.
+
+### Python certificates
+
+Use a Python interpreter whose `ssl` verifies `api.github.com`. For a python.org
+build on macOS, run **Install Certificates.command** included with that Python.
+Use its absolute interpreter path when you run the units command.
 
 ### GitHub Apps and service
 
@@ -299,10 +313,10 @@ creates an App and the command cannot store its key.
 
    Expect one comment per App. These Issues-only tokens prove identities. The later
    branch fetch detects missing Contents read as `target_branch_fetch_failed`.
-5. **Set up the service.** First [create the separate build user and scratch folder](#separate-build-user-runner-pool-lifecycle-and-smoke-only).
-   Next use [launchd on macOS](docs/v04-lifecycle-digest.md#optional-owner-run-macos-login-setup)
-   or [systemd user units on Linux and WSL2](#linux-user-units) to install the service
-   and watchdog with fixed install and Python references. Start them with owner
+5. **Set up the service.** Use `units.py --plan` and `units.py --install` as shown
+   in step 3. First [create the separate build user and scratch folder](#separate-build-user-runner-pool-lifecycle-and-smoke-only).
+   For manual installation, use [launchd on macOS](docs/v04-lifecycle-digest.md#optional-owner-run-macos-login-setup)
+   or [systemd user units on Linux and WSL2](#linux-user-units). Start them with owner
    authorization and confirm a fresh heartbeat. Keep units, config and logs private.
 
 #### App permissions

@@ -3,6 +3,7 @@
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
 ## Unreleased (v0.8.0)
+- **Lifecycle units (#320):** one owner-run command renders, verifies, installs and starts the service and watchdog on macOS and Linux.
 - **Lifecycle setup (#318):** preview configuration status or run the owner setup command to fill private settings and the local policy and create missing Apps.
 - **GitHub App setup (#316):** create each lifecycle App with an owner-run command that selects its permissions and stores its key in Keychain on macOS or a protected file on Linux.
 - **Build-user setup (#314):** one owner-run command checks and sets up the separate test user, scoped sudoers rule and private scratch directory on macOS and Linux. Preview with `--dry-run`.

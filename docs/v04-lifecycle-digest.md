@@ -301,7 +301,8 @@ on Linux so service-wide errors restart automatically. The supervisor also cover
 failures outside the poll's GitHub retry loop. Polls skipped by the interval or lock do not
 consume recovery receipts or count as successful recovery.
 
-Alerts are **opt-in**. Add `"heartbeat_alert_seconds": 600` to your private combined
+Alerts are **opt-in**. A build runs inside the poll, so choose a threshold
+longer than your longest poll, including builds. Add `"heartbeat_alert_seconds": 600` to your private combined
 lifecycle JSON (or the policy JSON referenced by `policy_file`), choosing an integer
 at least as large as `poll_seconds`. Existing configs without this key keep alerts
 disabled. This example is a starting point; use a longer threshold for long jobs.
@@ -342,7 +343,9 @@ watchdog itself is stopped, credentials are unavailable, or GitHub is unavailabl
 ## Optional owner-run macOS login setup
 
 The kit supplies `templates/lifecycle-serve.plist.example` and
-`templates/lifecycle-watchdog.plist.example`; it never installs or loads them.
+`templates/lifecycle-watchdog.plist.example`. The owner's `units.py --install`
+installs and loads these jobs on request. See the [units command in step 3](../INSTALL.md#3-turn-on-the-owners-selected-features)
+for the regular install, or use the manual steps below.
 The owner may copy them into private files named `org.example.agentic-lifecycle.plist`
 and `org.example.agentic-lifecycle-watchdog.plist` under `$HOME/Library/LaunchAgents`.
 Use a distinct pair of labels and filenames for each private state root. Keep the
@@ -395,7 +398,7 @@ poll and exits with code 70 at the original ten-minute wall-clock deadline unles
 confirmation has atomically written the switch record, allowing launchd to restart
 the launcher and roll it back even when polls fail or the process sleeps.
 See [Upgrading](quickstart.md#upgrading) for confirmation and
-rollback limits. Only the owner installs/loads these jobs; the kit does not.
+rollback limits. The owner installs or loads the upgrade variant by hand. `units.py` refuses upgrade settings.
 
 Before loading either file:
 
