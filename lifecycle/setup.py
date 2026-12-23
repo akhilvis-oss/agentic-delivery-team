@@ -326,22 +326,31 @@ def confirm(label, value, yes, *, alternate=None):
     raise Refused("A detected value was declined.")
 
 
-def ask(label, existing, yes, *, parse=lambda value: value):
+def ask(label, existing, yes, *, parse=lambda value: value, invalid=None):
     available = present(existing)
     if yes:
         if not available:
             raise Refused(f"An owner choice is missing for {label}. Re-run interactively.")
         return existing
     prompt = f"{label} (Enter to keep current): " if available else f"{label}: "
-    answer = input(prompt).strip()
-    if not answer and available:
-        return existing
-    if not answer:
-        raise Refused(f"An owner choice is missing for {label}.")
-    selected = parse(answer)
-    if not present(selected):
-        raise Refused(f"Fill the template placeholder for {label}.")
-    return selected
+    for attempt in range(2):
+        answer = input(prompt).strip()
+        if not answer and available:
+            return existing
+        if not answer:
+            raise Refused(f"An owner choice is missing for {label}.")
+        try:
+            selected = parse(answer)
+        except ValueError:
+            if invalid is None:
+                raise
+            if attempt:
+                raise Refused(invalid) from None
+            print(invalid, file=sys.stderr)
+            continue
+        if not present(selected):
+            raise Refused(f"Fill the template placeholder for {label}.")
+        return selected
 
 
 def detect_repository(files, yes):
@@ -519,7 +528,8 @@ def runner_settings(files, base, runners, template, repository, yes, replace):
     }
     answers = {keys: ask(label, at(base, keys), yes, parse=(
         (lambda value: [shlex.split(value)]) if keys == ("verification", "commands") else str
-    )) for keys, label in fields.items()}
+    ), invalid=("Quote the test command as shell arguments, for example: python -m pytest -q."
+                if keys == ("verification", "commands") else None)) for keys, label in fields.items()}
     existing = at(base, ("agent", "command", 0))
     if not present(existing):
         found = shutil.which("codex")
@@ -574,8 +584,10 @@ def publish_apps(args_list, snapshots, data, policy, check_branch, written):
             snapshot.verify()
         try:
             app_id, slug, location = create_app.create(args)
-        except create_app.Refused:
-            raise Refused(f"App creation stopped. {FALLBACK}") from None
+        except create_app.Refused as failure:
+            raise Refused(f"App setup refused. {failure} {FALLBACK}") from None
+        except (OSError, EOFError, KeyboardInterrupt, ValueError):
+            raise Refused(f"App setup interrupted. {create_app.RECOVERY} {FALLBACK}") from None
         try:
             check_branch()
             public.verify()
@@ -608,7 +620,9 @@ def handover(config):
     print(f"Offline Doctor exit code {result}")
 
 
-def run(args, written):
+def run(args, written, created=None):
+    if created is None:
+        created = []
     if sys.platform not in {"darwin", "linux"} or os.geteuid() == 0:
         raise Refused("Run setup as the unprivileged service user on macOS or Linux.")
     files = Files(args.checkout.resolve(), args.private_dir.expanduser().resolve())
@@ -669,6 +683,7 @@ def run(args, written):
             try:
                 for path in missing:
                     path.mkdir(mode=0o700)
+                    created.append(path)
                     # Linux may inherit setgid from the parent.
                     with directory(path) as fd:
                         os.fchmod(fd, 0o700)
@@ -698,12 +713,16 @@ def main(argv=None):
     parser.add_argument("--paste", action="store_true")
     args = parser.parse_args(argv)
     written = []
+    created = []
     try:
-        run(args, written)
+        run(args, written, created)
     except (Exception, KeyboardInterrupt) as error:
         reason = str(error) if isinstance(error, Refused) else "Setup could not complete. Check the local prerequisites."
         print(reason, file=sys.stderr)
-        print("Wrote " + ", ".join(dict.fromkeys(written)) + "." if written else "No changes.", file=sys.stderr)
+        changes = "Wrote " + ", ".join(dict.fromkeys(written)) + "." if written else "No changes."
+        if created:
+            changes = "Created private folders. " + changes if written else "Created private folders; no files written."
+        print(changes, file=sys.stderr)
         return 1
     if written:
         print("Wrote " + ", ".join(dict.fromkeys(written)) + ".")

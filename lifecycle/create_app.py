@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import ssl
 import string
 import subprocess
 import sys
@@ -37,6 +38,11 @@ RECOVERY = (
 )
 DESTINATION = "Choose a new key file with a protected Linux parent folder."
 KEYCHAIN = "Choose a new Keychain item and check that your Keychain is unlocked."
+
+OWNER_TYPE = "Could not verify the GitHub repository owner's account type."
+RATE_LIMITED = "GitHub's rate limit was reached. Wait for the reset (up to an hour) or use another network, then re-run."
+CERTIFICATE = "This Python cannot verify GitHub's certificate. Re-run with a Python that can; see INSTALL.md#python-certificates."
+UNREACHABLE = "Could not reach api.github.com from this Python. Check the network, VPN or proxy, then re-run."
 
 
 class Refused(Exception):
@@ -208,14 +214,26 @@ def form_action(opener, owner, state):
     encoded = parse.quote(owner, safe="")
     try:
         kind = github(opener, "GET", f"/users/{encoded}").get("type")
-    except (OSError, client.HTTPException, ValueError, AttributeError, RecursionError):
-        raise Refused("Could not verify the GitHub repository owner's account type.") from None
+    except error.HTTPError as failure:
+        failure.close()
+        if failure.code == 429 or (failure.code == 403 and failure.headers is not None and (
+            failure.headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in failure.headers
+        )):
+            raise Refused(RATE_LIMITED) from None
+        raise Refused(OWNER_TYPE) from None
+    except error.URLError as failure:
+        raise Refused(CERTIFICATE if isinstance(failure.reason, ssl.SSLCertVerificationError)
+                      else UNREACHABLE) from None
+    except OSError:
+        raise Refused(UNREACHABLE) from None
+    except (client.HTTPException, ValueError, AttributeError, RecursionError):
+        raise Refused(OWNER_TYPE) from None
     if kind == "User":
         path = "/settings/apps/new"
     elif kind == "Organization":
         path = f"/organizations/{encoded}/settings/apps/new"
     else:
-        raise Refused("Could not verify the GitHub repository owner's account type.")
+        raise Refused(OWNER_TYPE)
     return f"https://github.com{path}?state={state}"
 
 
