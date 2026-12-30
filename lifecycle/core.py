@@ -863,8 +863,16 @@ def safe_failures(value):
             or type(value["count"]) is not int or value["count"] < 1
             or not isinstance(value["names"], list)):
         return None
-    names = list(dict.fromkeys(n for n in value["names"]
-                              if isinstance(n, str) and re.fullmatch(r"test_[a-zA-Z0-9_]{1,100}", n)))[:5]
+    names = []
+    for node in value["names"]:
+        if not isinstance(node, str):
+            continue
+        # Never treat "::" inside a parameter value as a function separator.
+        match = re.fullmatch(r"(?:[^\[\]\r\n]+::)?(test_[a-zA-Z0-9_]{1,100})(?:\[.*\])?", node)
+        if match and match[1] not in names:
+            names.append(match[1])
+            if len(names) == 5:
+                break
     return {"count": value["count"], "names": names}
 
 
@@ -2108,7 +2116,8 @@ def job_records(cfg, job):
         failed = [r for r in results if r.get("status") == "failed"]
         count = sum(r.get("reported_counts", {}).get("failed", 0)
                     for r in failed if isinstance(r.get("reported_counts"), dict))
-        if count:
+        # A blocked worker stops before verification, so the last run may be from a prior round.
+        if count and failures is None:
             names = [n for r in failed for n in (r.get("failed_tests") or {}).get("names", [])]
             failures = safe_failures({"count": count, "names": names})
     return [

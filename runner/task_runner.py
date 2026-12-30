@@ -1050,6 +1050,27 @@ LIFECYCLE_NOTES = {
 }
 
 
+SANDBOX_NOTES = {
+    "worker": (
+        "Sandbox-only exception for existing tests. The error must clearly show that the "
+        "sandbox refused an operation the test needs (for example, Operation not permitted "
+        "when binding a local socket). Confirm that the configured required commands include "
+        "that test. If either is uncertain, stop. Stop as usual for uncovered tests and "
+        "all other existing failures. Only for these sandbox-only failures, disregard "
+        "the rules to stop when a check cannot run or on unrelated failures. "
+        "Continue the build, run the other tests and list every affected test name and "
+        "the sandbox restriction in limitations for the reviewer. Do not skip, delete, "
+        "weaken or rewrite tests to work around the restriction. You may report ready_for_review "
+        "despite these failures with failed_tests set to null if all other required checks pass."
+    ),
+    "reviewer": (
+        "For each sandbox-only failure in the worker's limitations, verify from the "
+        "runner's evidence that the required commands cover that test and it was not "
+        "skipped. Report a P1 if you cannot confirm both."
+    ),
+}
+
+
 def prompt_for(config, job, role):
     profile = job["assignment"]["profile"]
     if role == "readiness":
@@ -1086,8 +1107,8 @@ def prompt_for(config, job, role):
             "Use the assigned definitions; escalate design decisions to the primary.\n"
             + profile["scope"] + "\n" + profile[f"{role}_prompt"]
             + "\nIMMUTABLE ASSIGNMENT:\n" + job["assignment"]["task_text"])
+    options = verification_options(config)
     if role == "worker":
-        options = verification_options(config)
         if options:
             text += ("\nTRUSTED VERIFICATION CONFIGURATION (private argv data, not shell strings):\n"
                      + json.dumps(verification_commands(config), ensure_ascii=True)
@@ -1134,6 +1155,8 @@ def prompt_for(config, job, role):
                  "This continuation permits one correction round after the initial build and review.")
     if role == "worker":
         note = note.format(worker_check_attempts=worker_check_attempts(config))
+    if options:
+        note += "\n" + SANDBOX_NOTES[role]
     return text + "\n\n" + note + "\nReturn only the supplied result schema.\n"
 
 

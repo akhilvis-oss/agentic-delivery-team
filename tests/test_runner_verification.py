@@ -19,6 +19,63 @@ def prepared(setup):
     return cfg, state, path, job
 
 
+@pytest.mark.parametrize('scratch_only', [False, True])
+def test_no_sandbox_exception_without_required_commands(setup, scratch_only):
+    cfg, state, _, job = prepared(setup)
+    if scratch_only:
+        cfg['verification'] = {'scratch_dir': str(state)}
+    prompt = runner.prompt_for(cfg, job, 'worker')
+    assert 'Sandbox-only' not in prompt
+    assert 'ready_for_review only once the required checks pass' in prompt
+    assert 'Failures unrelated to your changes also stop' in prompt
+
+
+def test_sandbox_exception_requires_clear_cause_and_coverage(setup):
+    cfg, _, _, job = prepared(setup)
+    configure(cfg, 'pass')
+    prompt = runner.prompt_for(cfg, job, 'worker')
+    rule = prompt.split('Sandbox-only', 1)[1]
+    assert 'check cannot run' in rule and 'unrelated failures' in rule
+    assert 'ready_for_review' in rule and 'all other required checks pass' in rule
+    assert 'sandbox refused' in rule and 'required commands include' in rule
+    assert 'If either is uncertain, stop' in rule
+    assert 'run the other tests' in rule and 'limitations' in rule
+    assert 'failed_tests' in rule and 'null' in rule
+
+
+@pytest.mark.parametrize('action,run_status,job_status', [
+    ('pass', 'passed', 'ready_for_integration'),
+    ('raise AssertionError', 'failed', 'blocked'),
+    ('import time; time.sleep(20)', 'blocked', 'blocked'),
+])
+def test_sandbox_report_still_requires_runner_pass(setup, monkeypatch, action, run_status, job_status):
+    cfg, _, path, _ = setup
+    configure(cfg, f'def test_local_bind():\n    {action}\ntest_local_bind()')
+    cfg['verification']['timeout_seconds'] = 1
+    prompts = {}
+
+    def execute(config, state, path, job, role):
+        prompts[role] = runner.prompt_for(config, job, role)
+        result = fixtures.execute_delivery(config, state, path, job, role)
+        if role == 'worker':
+            result.update(limitations=['Sandbox refused local bind in test_local_bind'], failed_tests=None)
+        return result
+
+    monkeypatch.setattr(runner, 'execute', execute)
+    runner.run_once(cfg)
+    job = runner.read(path)
+    run, = job['verification_runs']
+    assert run['head'] == job['head_commit'] and run['status'] == run_status
+    assert job['status'] == job_status
+    if run_status == 'blocked':
+        assert 'time limit' in run['reason'] and 'reviewer' not in prompts
+    else:
+        review = prompts['reviewer']
+        assert 'Sandbox refused local bind in test_local_bind' in review
+        assert 'RUNNER-OWNED REQUIRED TEST EVIDENCE' in review
+        assert 'required commands cover' in review and 'skipped' in review and 'P1' in review
+
+
 def test_pass_receipt_prompt_and_reviewed_worktree_unchanged(setup, monkeypatch):
     cfg, state, path, _ = setup
     repo = Path(cfg['worktree'])
