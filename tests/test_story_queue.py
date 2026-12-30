@@ -1,11 +1,13 @@
 """Approved-story ordering, dependency and slot boundaries, entirely offline."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from lifecycle import core, service, upgrade
 from test_lifecycle import configured_service, WHEN
+from test_runner import REAL_CHECK_CLI, agent_config, fake_agent
 
 
 @pytest.mark.parametrize('text,expected', [
@@ -40,6 +42,110 @@ def claims(cfg):
 
 def started(cfg):
     return [job['assignment']['lifecycle']['issue'] for job in service.jobs(cfg)]
+
+
+@pytest.mark.parametrize('failure,reason', [
+    ('missing-agent', 'agent program'),
+    ('wrong-version', 'version check'),
+    ('failed-probe', 'version check'),
+    ('missing-test', 'test program'),
+    ('missing-on-path', 'test program'),
+])
+def test_tool_wait_keeps_approval_and_retries_without_new_comments(
+    tmp_path, monkeypatch, failure, reason,
+):
+    from test_lifecycle_poll_budget import SinceClient
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    client = SinceClient(hub)
+    monkeypatch.setattr(runner, 'check_cli', REAL_CHECK_CLI)
+    run = Mock()
+    monkeypatch.setattr(runner, 'run_once', run)
+    probe = "from pathlib import Path\nprint(Path('tool-version').read_text())"
+    agent = Path(fake_agent(tmp_path, probe))
+    version = Path(cfg['repository_root']) / 'tool-version'
+    version.write_text('fixture 1')
+    test_program = tmp_path / 'fixture-test-program'
+    settings = core.read(cfg['runner_config'])
+    settings['agent'] = dict(agent_config(str(agent)), version_pattern='fixture 1')
+    if failure == 'missing-agent':
+        agent.unlink()
+    elif failure == 'wrong-version':
+        version.write_text('private-version-output')
+    elif failure == 'failed-probe':
+        version.unlink()
+    else:
+        if failure == 'missing-on-path':
+            monkeypatch.setenv('PATH', str(tmp_path), prepend=':')
+        program = test_program.name if failure == 'missing-on-path' else str(test_program)
+        settings['verification']['commands'] = [['./local-test'], [program]]
+    core.save(cfg['runner_config'], settings)
+
+    for at in (2000000000, 2000000100, 2000000200):
+        assert service.poll(cfg, client, clock=lambda: at) == []
+        claim, = claims(cfg)
+        assert claim['stage'] == 'claimed' and not Path(claim['worktree']).exists()
+        assert claim['delivery_settings'] == settings['integration']
+        assert core.state(hub.issues[1]) == 'approved' and not started(cfg)
+        assert len(hub.comments_by_issue[1]) == 1
+        run.assert_not_called()
+    comment, = hub.comments_by_issue[2]
+    assert '#1: waiting for a tool' in comment['body'] and reason in comment['body']
+    assert str(tmp_path) not in comment['body'] and 'private-version-output' not in comment['body']
+    assert reason in service.status(cfg, clock=lambda: at)
+    assert sum(call[0] == 'PATCH' for call in hub.calls) == 1
+
+    if failure == 'missing-agent':
+        fake_agent(tmp_path, probe)
+    elif failure in ('wrong-version', 'failed-probe'):
+        version.write_text('fixture 1')
+    else:
+        test_program.touch(mode=0o700)
+    assert service.poll(cfg, client, clock=lambda: 2000000300) == [claim['job']]
+    run.assert_called_once()
+    job, = service.jobs(cfg)
+    assert job['assignment']['lifecycle']['event'] == claim['event']
+    assert core.state(hub.issues[1]) == 'dispatched' and not service.queue_waiting(cfg)
+    service.poll(cfg, client, run_jobs=False, clock=lambda: 2000000400)
+    assert 'waiting for' not in comment['body']
+
+
+def test_healthy_tool_check_preserves_dispatch_request_budget(tmp_path, monkeypatch):
+    from test_lifecycle_poll_budget import SinceClient
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    client = SinceClient(hub)
+    client.comments = Mock(wraps=client.comments)
+    probe = Mock(return_value='fixture 1')
+    monkeypatch.setattr(runner, 'check_cli', probe)
+    service.poll(cfg, client, run_jobs=False, clock=lambda: 100)
+    assert started(cfg) == [1]
+    probe.assert_called_once()
+    assert probe.call_args.args[0]['worktree'] == cfg['repository_root']
+    assert len(client.listings) == 1 and len(client.issue_reads) == 6
+    assert len(client.event_reads) == 2 and client.comments.call_count == 6
+    assert len(hub.calls) == 5 and len(hub.workflow_reads) == 1
+
+
+@pytest.mark.parametrize('key', ['command', 'version_command'])
+def test_worktree_programs_are_left_for_the_runner(tmp_path, monkeypatch, key):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    settings = core.read(cfg['runner_config'])
+    settings['agent'][key][0] = '{worktree}/agent'
+    settings['verification']['commands'] = [['scripts/test'], ['./check']]
+    core.save(cfg['runner_config'], settings)
+    monkeypatch.setattr(runner, 'check_cli', lambda _: pytest.fail('worktree is not ready'))
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    assert started(cfg) == [1]
+    saved = core.read(claims(cfg)[0]['config'])
+    assert saved['verification'] == settings['verification']
+    assert saved['agent'] == settings['agent']
+
+
+def test_unrelated_runner_block_is_not_a_tool_wait(tmp_path, monkeypatch):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, 'check_cli', Mock(side_effect=runner.IntegrityError('binding')))
+    with pytest.raises(runner.IntegrityError):
+        service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    assert not service.queue_waiting(cfg)
 
 
 def priority(hub, number, actor, *, remove=False):
