@@ -447,3 +447,76 @@ def test_release_mapping_is_private_only():
     matches = [item for item in entries if item["source"] == "lifecycle/create_app.py"]
     item, = matches
     assert item["kind"] == "private" and item["destination"] == item["source"]
+
+
+@pytest.mark.parametrize(('code', 'headers', 'expected'), [
+    (429, {}, 'RATE_LIMITED'), (403, {'X-RateLimit-Remaining': '0'}, 'RATE_LIMITED'),
+    (403, {'Retry-After': '1'}, 'RATE_LIMITED'), (403, {}, 'OWNER_TYPE'),
+    (403, None, 'OWNER_TYPE'),
+])
+def test_owner_http_causes(code, headers, expected):
+    from urllib.error import HTTPError
+
+    class NoRead(BytesIO):
+        def read(self, *args):
+            pytest.fail('read error body')
+
+    body = NoRead(b'private')
+    failure = HTTPError('https://api.github.com', code, 'private', headers, body)
+    with pytest.raises(app.Refused) as caught:
+        app.form_action(FakeGithub([failure]), 'example', 'fixture')
+    assert str(caught.value) == getattr(app, expected)
+    assert body.closed
+
+
+@pytest.mark.parametrize('kind', ['certificate', 'url', 'timeout', 'disconnect', 'bad'])
+def test_owner_other_causes(kind):
+    import ssl
+    from http.client import RemoteDisconnected
+    from urllib.error import URLError
+
+    failure, expected = {
+        'certificate': (URLError(ssl.SSLCertVerificationError()), app.CERTIFICATE),
+        'url': (URLError('private'), app.UNREACHABLE),
+        'timeout': (TimeoutError(), app.UNREACHABLE),
+        'disconnect': (RemoteDisconnected(), app.UNREACHABLE),
+        'bad': ({'type': 'Bot'}, app.OWNER_TYPE),
+    }[kind]
+    opener = FakeGithub([failure])
+    with pytest.raises(app.Refused) as caught:
+        app.form_action(opener, 'example', 'fixture')
+    assert str(caught.value) == expected
+    assert len(opener.calls) == 1
+    assert app.RECOVERY not in str(caught.value)
+
+
+def test_refusals_only_use_fixed_text():
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(app))
+    allowed = {'RECOVERY', 'DESTINATION', 'KEYCHAIN', 'OWNER_TYPE', 'RATE_LIMITED',
+               'CERTIFICATE', 'UNREACHABLE'}
+
+    def fixed(node, function):
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str)
+        if isinstance(node, ast.Name):
+            return node.id in allowed or (function == 'exchange' and node.id == 'reason')
+        if isinstance(node, ast.IfExp):
+            return fixed(node.body, function) and fixed(node.orelse, function)
+        if isinstance(node, ast.JoinedStr):
+            return all(fixed(part, function) for part in node.values)
+        if isinstance(node, ast.FormattedValue):
+            return fixed(node.value, function) and node.format_spec is None
+        return False
+
+    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Refused':
+                assert len(node.args) == 1 and fixed(node.args[0], function.name)
+            if function.name == 'exchange' and isinstance(node, ast.Assign):
+                if any(isinstance(t, ast.Name) and t.id == 'reason' for t in node.targets):
+                    assert isinstance(node.value, ast.IfExp)
+                    assert all(isinstance(v, ast.Constant) and isinstance(v.value, str)
+                               for v in (node.value.body, node.value.orelse))

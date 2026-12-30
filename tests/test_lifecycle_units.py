@@ -488,7 +488,11 @@ def test_failed_daemon_reload_leaves_units_installed(machine, capsys):
         pytest.skip("systemd reload")
     machine.reload_code = 1
     assert machine.run("--install") == 1
-    assert capsys.readouterr().err == units.START_FAILED + "\n"
+    output = capsys.readouterr()
+    assert output.err == units.START_FAILED + "\n"
+    assert "systemctl --user disable --now fixture-watchdog.timer" in output.out
+    assert "systemctl --user disable --now fixture.service" in output.out
+    assert "rm -- " in output.out
     assert all((machine.destination / name).is_file() for name in machine.desired())
     assert actions(machine) == ("daemon-reload",)
 
@@ -547,8 +551,11 @@ def test_timed_out_launchctl_probe_refuses_to_bootstrap_or_replace(machine, monk
         assert units.STOP_FAILED in capsys.readouterr().err
 
 
-def test_replace_rechecks_active_build_after_watchdog_stops(machine, monkeypatch, capsys):
+@pytest.mark.parametrize("watchdog_installed", [True, False])
+def test_replace_rechecks_active_build_after_watchdog_stops(machine, monkeypatch, capsys, watchdog_installed):
     seed(machine, different=True, active=True)
+    if not watchdog_installed:
+        (machine.destination / machine.manager.watchdog).unlink()
     before = snapshot(machine)
     original = subprocess.run
 
@@ -563,7 +570,14 @@ def test_replace_rechecks_active_build_after_watchdog_stops(machine, monkeypatch
     assert machine.serving and machine.manager.serve in machine.active
     assert actions(machine) == (("bootout",) if machine.mac else ("disable",))
     assert all(snapshot(machine)[key] == val for key, val in before.items())
-    assert "A lifecycle build started" in capsys.readouterr().err
+    message = "A lifecycle build started after the watchdog stopped. The watchdog is stopped. Re-run --replace after the build finishes"
+    if watchdog_installed:
+        command = ('launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/org.fixture-watchdog.plist"'
+                   if machine.mac else 'systemctl --user enable --now fixture-watchdog.timer')
+        message += ", or start the watchdog now:\n" + command
+    else:
+        message += "."
+    assert capsys.readouterr().err == message + "\n"
 
 
 def test_render_normalizes_matching_units_to_0600_without_changing_bytes_or_mtime(machine):
@@ -604,3 +618,12 @@ def test_replace_rechecks_build_after_final_serve_status_probe(machine, monkeypa
     assert "A lifecycle build started" in capsys.readouterr().err
     assert machine.serving and actions(machine) == ("bootout",)
     assert all(snapshot(machine)[key] == value for key, value in prior.items())
+
+
+def test_setup_refusal_is_shown(machine, monkeypatch, capsys):
+    def refuse(_):
+        raise setup.Refused("The private folder is group- or world-writable.")
+
+    monkeypatch.setattr(units, "run", refuse)
+    assert machine.run("--install") == 1
+    assert capsys.readouterr().err == "The private folder is group- or world-writable.\n"

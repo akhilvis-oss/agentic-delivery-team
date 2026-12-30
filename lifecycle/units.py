@@ -396,7 +396,12 @@ def install(manager, content, installed, cfg, config, path, replace, alerts):
 
         def check_new_build():
             if service.serving(Path(cfg["state_dir"])) and running_build(cfg):
-                raise Refused("A lifecycle build started after the watchdog stopped. Re-run after the build finishes.")
+                message = "A lifecycle build started after the watchdog stopped. The watchdog is stopped. Re-run --replace after the build finishes."
+                if installed[manager.watchdog] is not None:
+                    start = (f'launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/{manager.watchdog}"'
+                             if manager.mac else f"systemctl --user enable --now {manager.watchdog}")
+                    message = message[:-1] + ", or start the watchdog now:\n" + start
+                raise Refused(message)
 
         manager.stop(manager.serve, installed[manager.serve], before_stop=check_new_build)
         if manager.mac and installed[manager.watchdog] is not None:
@@ -414,12 +419,11 @@ def install(manager, content, installed, cfg, config, path, replace, alerts):
         if (not manager.mac or name == manager.serve) and installed[name] != data:
             print(f"Installing {name}.")
             publish(destination / name, data, installed[name])
-    if not manager.mac:
-        print("Reloading the systemd user manager.")
-        if command(["systemctl", "--user", "daemon-reload"]) != 0:
-            raise Refused(START_FAILED)
-
     try:
+        if not manager.mac:
+            print("Reloading the systemd user manager.")
+            if command(["systemctl", "--user", "daemon-reload"]) != 0:
+                raise Refused(START_FAILED)
         started = time.time()
         if not manager.start(manager.serve):
             raise Refused(START_FAILED)
@@ -549,6 +553,8 @@ def main(argv=None):
     try:
         return run(args)
     except Refused as error:
+        print(error, file=sys.stderr)
+    except setup.Refused as error:
         print(error, file=sys.stderr)
     except (Exception, KeyboardInterrupt):
         print("Units setup could not complete. Check the private config and installed units.", file=sys.stderr)

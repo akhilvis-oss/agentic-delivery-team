@@ -689,3 +689,48 @@ def test_first_run_clears_inherited_setgid_on_new_directories(install, monkeypat
     assert install.run() == 0
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in created)
     assert stat.S_IMODE(existing_parent.stat().st_mode) == 0o2755
+
+
+@pytest.mark.parametrize('failure', [create_app.Refused(text) for text in (
+    create_app.OWNER_TYPE, create_app.CERTIFICATE, create_app.UNREACHABLE,
+    create_app.RATE_LIMITED, create_app.RECOVERY, create_app.DESTINATION, create_app.KEYCHAIN,
+)] + [OSError(), EOFError(), KeyboardInterrupt(), ValueError()])
+def test_app_failures_pass_through(install, monkeypatch, capsys, failure):
+    prepared_runners(install)
+
+    def fail(_):
+        raise failure
+
+    monkeypatch.setattr(create_app, 'create', fail)
+    assert install.run() == 1
+    text = capsys.readouterr().err
+    assert setup_cli.FALLBACK in text
+    assert (str(failure) if isinstance(failure, create_app.Refused) else create_app.RECOVERY) in text
+
+
+@pytest.mark.parametrize('twice', [False, True])
+def test_quoting_retry(install, monkeypatch, capsys, twice):
+    original = __import__('builtins').input
+    answers = iter(['"', '"' if twice else 'python -m pytest -q'])
+
+    def answer(prompt):
+        return next(answers) if prompt.startswith('One test command') else original(prompt)
+
+    monkeypatch.setattr('builtins.input', answer)
+    assert install.run() == (1 if twice else 0)
+    text = capsys.readouterr().err
+    assert text.count('Quote the test command as shell arguments') == (2 if twice else 1)
+    if twice:
+        assert 'No changes.' in text
+        assert not install.private.exists()
+
+
+def test_created_folders_failure(install, monkeypatch, capsys):
+    def fail(*args):
+        raise OSError()
+
+    monkeypatch.setattr(setup_cli, 'write_policy', fail)
+    assert install.run() == 1
+    text = capsys.readouterr().err
+    assert 'Created private folders; no files written.' in text
+    assert 'No changes.' not in text

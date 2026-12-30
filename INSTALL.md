@@ -249,6 +249,7 @@ deadline, and 2 for invalid arguments.
 Use a Python interpreter whose `ssl` verifies `api.github.com`. For a python.org
 build on macOS, run **Install Certificates.command** included with that Python.
 Use its absolute interpreter path when you run the units command.
+Setup and App creation also link here for certificate failures.
 
 ### GitHub Apps and service
 
@@ -281,6 +282,12 @@ continue with steps 4 and 5 below.
 
 Use steps 1–3 if you are creating the Apps manually or recovering after GitHub
 creates an App and the command cannot store its key.
+
+If App creation stops before the browser step, no App exists yet:
+
+- "GitHub's rate limit was reached." Wait for the reset (up to an hour) or use another network, then re-run.
+- "This Python cannot verify GitHub's certificate." Re-run with a Python that can; see [Python certificates](#python-certificates).
+- "Could not reach api.github.com from this Python." Check the network, VPN or proxy, then re-run.
 
 1. **Create two Apps, one Product and one Runner.** In the account or organization that
    owns the target repository, open **Settings → Developer settings → GitHub Apps →

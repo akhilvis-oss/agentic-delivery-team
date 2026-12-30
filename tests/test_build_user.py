@@ -23,6 +23,15 @@ SCRATCH = "/var/lib/agentic-build"
 REAL_VERIFY = setup.verify_as_key_user
 
 
+@pytest.fixture(autouse=True)
+def fixture_umask():
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
 def user(name, uid, gid=None, shell=setup.SHELL, home=setup.HOME):
     return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=uid if gid is None else gid,
                            pw_shell=shell, pw_dir=home)
