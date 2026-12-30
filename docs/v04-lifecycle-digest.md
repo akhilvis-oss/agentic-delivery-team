@@ -142,6 +142,58 @@ Managed cleanup is restricted to registered worktrees/branches created under the
 
 After an owner finish, cleanup removes a clean managed worktree. If the branch head is merged into the freshly fetched target, cleanup also removes the branch and saved-work reference. Otherwise it keeps both, marks the claim cleaned and reports `Issue #N: owner finish kept unmerged work` from the next poll until the owner removes the branch. An owner close before the finish retains the existing rule: the saved-work reference is already removed. Dirty or changed worktrees still require reconciliation.
 
+## Serving several repositories
+
+Use one supervisor for repositories that trust each other. All workers and
+their agents run as the same user and can read anything that user can read.
+**Leave a repository out if its code or data must be protected from the
+others.** Each project still needs its own working private lifecycle config,
+checkout, worktree root and state. Keep the list outside the repositories in
+an owner-only directory. For example, save the following as `repos.json`.
+
+```json
+{
+  "max_builds": 2,
+  "repos": [
+    {"id": "first", "config": "/absolute/first/lifecycle.json"},
+    {"id": "second", "config": "/absolute/second/lifecycle.json"}
+  ]
+}
+```
+
+Use unique, non-sensitive IDs starting with a letter or digit and containing
+only letters, digits, dots, underscores and hyphens. The supervisor checks the
+whole list before launching workers. Repository names must be unique even
+when case differs. State directories (including digest state), worktree roots
+and repository roots must be separate across entries, including nested paths.
+Point any stand-up and enabled runner receipts at the same repository as the
+worker. Agent sign-in and test scratch can be shared. Workers receive their
+own configured token and model key variables. A shared variable name means
+the same environment value, so use distinct names for different secrets.
+
+Stop each project's individual service when idle. The supervisor waits if
+one still holds its service lock. From the trusted private export, run
+
+```sh
+python -m lifecycle.supervisor --repos /absolute/repos.json serve
+```
+
+Each worker polls independently. A failed worker restarts after 30 seconds.
+`max_builds` is an integer from 1 to 32 and defaults to 2. The limit covers
+building, testing and review across this list. Each list has independent locks
+in an adjacent private directory (`repos.json.state` here). Leave that
+directory in place. When all places are taken, a new story stays
+`status:approved` and recovered jobs and retries keep their status. They try
+again on a later poll. Check each repository with
+`python -m lifecycle.service --config /absolute/first/lifecycle.json status`.
+
+Use Ctrl-C or send SIGTERM to the supervisor to stop taking new work and
+wait for active builds to finish. Restart with the same command and state.
+Stop before editing the list or configs. Existing claims and retry schedules
+survive restarts. Killing a worker releases its place, but a surviving agent
+can run to completion outside the count. Reconcile interrupted work before
+resuming it. Start the supervisor by hand. Shared upgrades are disabled.
+
 ## Product clarifications and owner decisions
 
 Product-role membership does not grant scope or story approval. The Product App may answer a clarification only with verified repository evidence and citations. `product_policy` requires repository sources and citations and routes `scope_change`, `acceptance_criteria_change` and `story_approval` to the owner. Those constraints cannot be disabled by config. Unknown requests and missing/unsupported citations also escalate; no new approval is inferred from an answer.
