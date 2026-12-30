@@ -40,7 +40,9 @@ Coding agents build in hours what used to take weeks, so plan for that pace. The
 
 **Story size**
 - Size a story as **one outcome a reviewer can verify end to end**, not by hours. With coding agents that is usually bigger than a traditional ticket.
-- Aim for 3 to 8 acceptance criteria. Split a story when it needs more, when part of it changes control-critical files (the gate, workflows, agent rules), or when it depends on work that isn't done yet.
+- Write 3 to 6 required acceptance criteria. Give each one outcome in a sentence or two that the builder can check in its own environment. Split a story when it needs more, when part of it changes control-critical files (the gate, workflows, agent rules), or when it depends on work that isn't done yet.
+- Put the method, exact wording and internal names in **Builder notes**. File lists are guidance unless the pool uses them to keep stories apart.
+- Put optional outcomes in **Nice to have**. They never stop a build or a review. The builder reports what was left out. Give both sections the same heading level as Acceptance criteria.
 
 **Every story includes**
 - its roadmap **section**, **milestone** and **weight**;
@@ -49,7 +51,7 @@ Coding agents build in hours what used to take weeks, so plan for that pace. The
 - **test scenarios**: the main path, edge cases and failure cases, with every acceptance criterion covered by at least one scenario;
 - which parts of the **critical regression set** must keep passing;
 - what is **out of scope**, and its **dependencies**, checked to exist;
-- **must-asks** written as the types of change allowed (for example, "stored-document assertions may change only as AC-6 says; every other value stays"), not as lists of specific tests.
+- **must-asks** written as the types of change allowed, not as lists of specific tests. Name any intended changes to assertions protecting approval, the review gate, privacy, isolation, data loss or token permissions.
 - an **Impact** section with three budgets, measured rather than guessed:
   - **speed:** extra agent sessions per story, extra GitHub requests per poll, and extra CI and test time;
   - **complexity:** production lines added and removed, and any new configuration key, status, stop code or file that adopters copy;
