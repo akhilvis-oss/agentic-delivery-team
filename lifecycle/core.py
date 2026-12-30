@@ -1806,6 +1806,15 @@ def flush(cfg, client, *, pr_client=None):
                         entry.update(status="superseded", error="rejected_approval_state_changed")
                         save(path, entry)
                         continue
+                    # On retry the removal may have left no status for state() to read.
+                    events = client.events(record["issue"]) if record["kind"] == "approval" else None
+                    if events is not None and any(
+                        int(e["id"]) > record["event"] and e.get("event") == "unlabeled"
+                        and isinstance(e.get("label"), dict) and e["label"].get("name") == "status:approved" for e in events
+                    ):
+                        entry.update(status="superseded", error="approval_removed")
+                        save(path, entry)
+                        continue
                     current = state(remote_issue)
                     # A PR-open event may arrive after the runner handed the
                     # story to the owner. Guard transport too, so queued intents
@@ -1816,7 +1825,7 @@ def flush(cfg, client, *, pr_client=None):
                         save(path, entry)
                         continue
                     canonical, latest = canonical_state(
-                        cfg, client.events(record["issue"])
+                        cfg, events if events is not None else client.events(record["issue"])
                     )
                     if (story_stop and latest is not None and int(latest["id"]) > record["event"]
                             and (canonical != "needs-owner"
