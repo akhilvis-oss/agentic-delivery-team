@@ -149,6 +149,14 @@ This is separate from worker/reviewer correction rounds and the phase timeout.
 The worker reports `ready_for_review` only after required checks pass. An
 unavailable environment, dependency or tool stops immediately; exhausted attempts
 or unrelated failures also stop with `blocked` and the `blocked_check` category.
+
+One exception applies when the sandbox clearly refused an operation an existing
+test needs and the runner's required commands include that test. If either is
+uncertain, the worker stops. Otherwise it runs the remaining tests, lists the
+affected tests in `limitations` and may report `ready_for_review` if all other
+checks pass. The reviewer raises a P1 unless the evidence confirms the commands
+cover those tests and none were skipped. The runner's required run must pass.
+
 The worker must never install dependencies, substitute configured tools, change
 test configuration to pass, or delete, skip or weaken tests to make a check pass.
 Only remove a test when the story removes the behaviour it covers. The bound is a prompt rule,
