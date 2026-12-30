@@ -7,6 +7,7 @@ import threading
 
 import pytest
 
+from lifecycle import service
 from runner import pool
 from runner import task_runner as runner
 import test_runner as fixtures
@@ -58,6 +59,43 @@ def delivery(config, state, path, job, role):
     if role == 'worker':
         (Path(config['worktree']) / (job['id'] + '.txt')).write_text('hello\n')
     return fixtures.result('ready_for_review' if role == 'worker' else 'ready_for_integration', role)
+
+
+def test_service_and_pool_base_branch_names(setup):
+    cfg, path = setup
+    local = dict(cfg, runner_config=cfg['stories'][0]['runner_config'],
+                 primary_runner_config=cfg['stories'][1]['runner_config'])
+    for name in ('team/develop', 'Develop', 'release-1.2', 'Team/v2.1/RC', 'runner-up'):
+        service.validate_local(dict(local, base_branch=name))
+        runner.save(path, dict(cfg, base_branch=name))
+        assert pool.load_config(path)['base_branch'] == name
+    for name in (None, 1, '', 'HEAD', '@', '-option', '/start', 'end/', 'two//parts',
+                 '.hidden', 'a/.b', 'a..b', 'a.lock/b', 'end.lock', 'a.', 'a@{b',
+                 'runner', 'runner/issue-1', 'runner/team/story',
+                 *('a' + char + 'b' for char in ' \x00\t\n\x7f~^:?*[\\')):
+        with pytest.raises(ValueError, match='base branch'):
+            service.validate_local(dict(local, base_branch=name))
+        runner.save(path, dict(cfg, base_branch=name))
+        with pytest.raises(ValueError, match='base branch'):
+            pool.load_config(path)
+
+
+def test_pool_uses_branch_even_with_same_named_tag(setup):
+    cfg, path = setup
+    repo = cfg['repository_root']
+    name = 'Team/release-1.2'
+    git(repo, 'tag', name)
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'commit', '--allow-empty', '-qm', 'advance')
+    git(repo, 'branch', name)
+    runner.save(path, dict(cfg, base_branch=name, paused=True))
+    engine = pool.Pool(pool.load_config(path))
+    expected = git(repo, 'rev-parse', 'HEAD')
+    assert engine.main == expected
+    engine.run_once()
+    assert engine.main == expected
+    engine.snapshot()
+    assert engine.main == expected
 
 
 def test_concurrent_assignment_and_cross_review_without_deadlock(setup, monkeypatch):

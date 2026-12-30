@@ -9,6 +9,7 @@ from pathlib import Path
 import threading
 import time
 
+from lifecycle import core
 from runner import task_runner as runner
 
 
@@ -29,8 +30,7 @@ def load_config(path):
         raise ValueError('Populate absolute private pool paths')
     if not outside(cfg['state_dir'], roots) or not outside(cfg['worktree_root'], roots[:1]):
         raise ValueError('Pool state and worktrees must be outside source repository')
-    if not runner.ID.fullmatch(cfg.get('base_branch', 'main')):
-        raise ValueError('Safe local base branch required')
+    core.validate_base_branch(cfg.get('base_branch', 'main'))
     slots = cfg['slots']
     if not isinstance(slots, list) or not slots or len(slots) > 32:
         raise ValueError('Configure between one and 32 slots')
@@ -128,7 +128,8 @@ class Pool:
                 if location in locations or not outside(config['state_dir'], [Path(cfg['repository_root']).resolve(), Path(cfg['worktree_root']).resolve()]):
                     raise ValueError('Stories require distinct worktrees and private runner states')
                 locations.add(location)
-        self.main = self.git('rev-parse', cfg.get('base_branch', 'main')).strip()
+        self.base_ref = 'refs/heads/' + cfg.get('base_branch', 'main')
+        self.main = self.git('rev-parse', self.base_ref).strip()
         if not runner.SHA.fullmatch(self.main):
             raise ValueError('Local main revision unavailable')
 
@@ -338,7 +339,7 @@ class Pool:
         return fresh, path, runner.read(path)
 
     def refresh(self, story, cfg, path, job):
-        current = self.git('rev-parse', self.cfg.get('base_branch', 'main')).strip()
+        current = self.git('rev-parse', self.base_ref).strip()
         name = story['id']
         record = self.data['stories'][name]
         if record.get('validated_main') == current:
@@ -381,7 +382,7 @@ class Pool:
         review = runner.read(review_path)
         if review['status'] != 'ready_for_integration' or review.get('reviewed_head') != new_head:
             raise runner.Blocked('Post-merge independent review did not pass')
-        if self.git('rev-parse', self.cfg.get('base_branch', 'main')).strip() != current:
+        if self.git('rev-parse', self.base_ref).strip() != current:
             raise runner.Blocked('Main changed during refresh; owner reconciliation required')
         if admission is not None:
             runner.check_lifecycle_admission(*admission)
@@ -406,7 +407,7 @@ class Pool:
             return False
 
     def snapshot(self):
-        self.main = self.git('rev-parse', self.cfg.get('base_branch', 'main')).strip()
+        self.main = self.git('rev-parse', self.base_ref).strip()
         data = json.loads(json.dumps(self.data))
         for record in data['stories'].values():
             if record.get('status') == 'ready_for_integration' and record.get('validated_main') != self.main:
@@ -422,7 +423,7 @@ class Pool:
         with runner.lock(self.root / 'pool.lock') as acquired:
             if not acquired:
                 return
-            self.main = self.git('rev-parse', self.cfg.get('base_branch', 'main')).strip()
+            self.main = self.git('rev-parse', self.base_ref).strip()
             if self.path.exists():
                 latest = runner.read(self.path)
                 for name, record in latest['stories'].items():

@@ -90,11 +90,41 @@ For owner `approved` label events, the guard records an approved body SHA with t
 
 If approval fails, read the guard comment and check the lifecycle workflow in **Actions**. First fix the reported cause, such as a label-removal permission error. As the configured owner, add `status:approved` again (remove it first if still present). You can leave `status:draft` selected, including after a rejected attempt; the guard removes draft and verifies the fresh owner event. Other conflicting status labels must be resolved, and the transition must still be permitted by policy. This creates a fresh owner event for the current body; merely re-running an old workflow does not approve later edits. Wait for the guard's approval record before expecting work to start. See the [troubleshooting playbook](../starter-kit/docs/troubleshooting.md#approval-failed-or-the-story-did-not-start).
 
-PR synchronization accepts only same-repository PRs from configured trusted actors with `Closes #N`, an exact matching successful task-review record, and the configured base branch. A name-colliding check cannot provide gate evidence: complete check-run collections, exact head, registered trusted workflow, run event and PR/head binding must agree. Missing evidence is explicitly unavailable. Closed-unmerged PRs go to `needs-owner`. Merged PRs record the merge SHA; **GitHub**, not the runner, closes the issue through its closing keyword on the default branch. Acceptance and merge authority are not inferred from a digest or an agent verdict.
+PR synchronization accepts only same-repository PRs from configured trusted actors with `Closes #N`, an exact matching successful task-review record, and the configured base branch. A name-colliding check cannot provide gate evidence: complete check-run collections, exact head, registered trusted workflow, run event and PR/head binding must agree. Missing evidence is explicitly unavailable. Closed-unmerged PRs go to `needs-owner`. Merged PRs record the merge SHA. GitHub closes the linked issue automatically on the default branch. Acceptance and merge authority are not inferred from a digest or an agent verdict.
 
 To finish a story built by hand, use `Refs #N` in its PR and merge the work first. Close any open runner PR **before** finishing. As the configured owner, add `status:merged` from any status except `merged`, leaving the old label selected. The guard removes the previous status without a restored notice, checks the first permitted merge label event against the owner's authenticated history, and publishes one workflow-authored `finish` record with `reason: finished_by_owner` and that event ID. It closes an open issue only after confirming the record on the issue. A closed story with no merged record or label can also be finished this way. Later issue events recover a dropped or failed finish run, including a body edit while both labels remain.
 
 Readers trust only strict workflow-authored finish records; owner-account comments never count as merged records, even when that account also has the Product role. The workflow gains no transition rights. An already-finished story gets no second finish. A finish is final; a mistake needs a new story. `accepted` and delegated acceptance remain unchanged. The lifecycle check is unchanged: hand-built `Refs #N` PRs are outside its closing-keyword discovery. Closing a runner PR after finishing fails that check once and changes nothing.
+
+## Delivering to a working branch
+
+The service fetches one `base_branch` for all stories and targets it when PR
+delivery is enabled. It defaults to `main`. To deliver to an existing branch
+such as `team/develop` or `release-1.2`, use its short Git name. The service
+reserves `runner` and `runner/` for story branches.
+
+1. On the default branch, set `"base_branch": "team/develop"` in
+   `.github/task-lifecycle.json` and include `team/develop` in
+   `pull_request_target.branches` in the trusted review-gate workflow
+   (normally `.github/workflows/review-gate.yml`).
+   Use the same policy in the local service. If you use the pool, set its
+   `base_branch` to the same name and keep that local branch up to date.
+2. On the working branch, add the name to `allowed_bases` in
+   `.github/review-gate.json` and to the `branches` lists in your CI workflow
+   (for example, `.github/workflows/ci.yml`).
+3. In GitHub, apply branch rules requiring `checks` and `review-gate` on the
+   working branch. The supplied ruleset protects only the default branch.
+
+The lifecycle guard still runs on the default branch. Its issue records,
+including approvals and owner finishes, count on the target or the default
+branch reported by GitHub. If the default branch changes or an earlier
+approval was refused, approve the story again.
+
+For a merge into a non-default branch, the lifecycle workflow closes the
+issue after verifying and recording the merge. If closing fails, rerun the
+closed PR's lifecycle workflow. The service checks the closed story for
+cleanup on its next poll. The owner opens a separate PR to bring the working
+branch into the default branch.
 
 ## Polling, records and recovery
 

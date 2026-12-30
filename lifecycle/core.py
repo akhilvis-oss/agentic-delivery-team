@@ -196,6 +196,18 @@ def key(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def validate_base_branch(name):
+    """Check a short Git branch name before fetching or resolving refs/heads/."""
+    if (not isinstance(name, str) or not name or name in {"HEAD", "@"}
+            or name.startswith("-") or name.endswith(".") or ".." in name or "@{" in name
+            or re.search(r"[\x00-\x20\x7f~^:?*\[\\]", name)
+            or any(not part or part.startswith(".") or part.endswith(".lock")
+                   for part in name.split("/"))):
+        raise ValueError("Invalid base branch. Set base_branch to a valid Git branch name.")
+    if name == "runner" or name.startswith("runner/"):
+        raise ValueError("Invalid base branch. The service reserves runner and runner/ branches.")
+
+
 def load_config(path, *, local=True):
     cfg = read(path)
     if "policy_file" in cfg:
@@ -1160,8 +1172,16 @@ class WorkflowRecords:
                  and type(row.get("run_attempt")) is int and row["run_attempt"] == attempt
                  and isinstance(repository, dict)
                  and repository.get("full_name") == self.policy["repository"]
-                 and row.get("event") == "issues" and row.get("path") == self.policy["path"]
-                 and row.get("head_branch") == self.policy["branch"])
+                 and row.get("event") == "issues" and row.get("path") == self.policy["path"])
+        branch = row.get("head_branch")
+        valid = valid and isinstance(branch, str) and bool(branch)
+        if valid and branch != self.policy["branch"]:
+            # GitHub runs issue workflows on the repository's default branch.
+            repo = client.request("GET", "/")
+            default = repo.get("default_branch") if isinstance(repo, dict) else None
+            if not isinstance(default, str) or not default:
+                raise Unavailable("Repository default branch is unavailable")
+            valid = branch == default
         started = metadata_time(row.get("run_started_at"))
         completed = row.get("status") == "completed"
         ended = metadata_time(row.get("updated_at")) if completed else None
@@ -2898,6 +2918,7 @@ def pr_event(cfg, client, event):
             raise Unavailable("PR head has no trusted successful task review")
     # Validate every managed target before creating any transition intents.
     # Unmanaged links never enter the outbox or trigger a flush of older work.
+    queued = {}
     for issue, evidence in managed.items():
         if target == "merged" and state(client.issue(issue)) == "needs-owner":
             if not owner_merge_verified(cfg, issue, evidence, pr):
@@ -2921,8 +2942,22 @@ def pr_event(cfg, client, event):
             if os.environ.get("GITHUB_RUN_ID")
             else None,
         )
-        queue(cfg, record, role="workflow")
+        queued[issue] = queue(cfg, record, role="workflow")
     flush(cfg, client)
+    # GitHub handles closing keywords only for merges into the default branch.
+    # A rerun can find the synced transition even if the close itself failed.
+    default = event.get("repository", {}).get("default_branch")
+    if (target != "merged" or not isinstance(default, str) or not default
+            or pr["base"]["ref"] == default or client.role != "workflow"
+            or pr["number"] != number or pr.get("state") != "closed"
+            or pr["merged"] is not True or not pr.get("merge_commit_sha")):
+        return
+    for issue, path in queued.items():
+        if read(path)["status"] != "synced":
+            continue
+        current = client.issue(issue)
+        if current["state"] == "open" and state(current) == "merged":
+            client.request("PATCH", f"/issues/{issue}", {"state": "closed"})
 
 
 def core_body_changed(event):
