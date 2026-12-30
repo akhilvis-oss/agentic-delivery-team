@@ -13,6 +13,45 @@ from test_lifecycle import Hub, WHEN, configured_service, policy, pr_fixture
 from test_story_queue import add, claims, started
 
 
+@pytest.mark.parametrize("branch, overrides, trusted, lookups", [
+    ("team/develop", {}, True, 0),
+    ("main", {}, True, 1),
+    ("other", {}, False, 1),
+    ("main", {"path": ".github/workflows/other.yml"}, False, 0),
+    ("main", {"event": "push"}, False, 0),
+    ("main", {"repository": {"full_name": "example/other"}}, False, 0),
+    (None, {}, False, 0),
+])
+def test_working_branch_approval_checks_default_only_when_needed(
+        tmp_path, branch, overrides, trusted, lookups):
+    cfg = dict(policy(tmp_path), base_branch="team/develop")
+    hub = Hub(cfg)
+    issue = hub.issue()
+    hub.approve()
+    row, = hub.workflow_attempts.values()
+    row.update(head_branch=branch, **overrides)
+    for _ in range(2):
+        assert bool(core.decision_records(cfg, hub.client(), issue)) is trusted
+    assert hub.calls == [("GET", "/", None)] * lookups
+    assert len(hub.workflow_reads) == 1
+
+
+def test_default_branch_read_failure_can_be_retried(tmp_path, monkeypatch):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    hub.default_branch = "trunk"
+    issue = hub.issue()
+    hub.approve()
+    row, = hub.workflow_attempts.values()
+    row["head_branch"] = hub.default_branch
+    reader = hub.client("product")
+    request = reader.request
+    monkeypatch.setattr(reader, "request", lambda method, path: {} if path == "/" else request(method, path))
+    with pytest.raises(core.Unavailable, match="default branch"):
+        core.decision_records(cfg, hub.client(), issue, pr_client=reader)
+    assert core.decision_records(cfg, hub.client(), issue)[0]["kind"] == "approval"
+
+
 @pytest.mark.parametrize("field, mismatch", [
     ("path", ".github/workflows/other.yml"),
     ("repository", {"full_name": "example/other"}),

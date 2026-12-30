@@ -7,9 +7,10 @@ import sys
 import pytest
 
 from lifecycle import core, service
-from test_lifecycle import configured_service
+from test_lifecycle import Hub, configured_service, owner_merge_fixture, policy, pr_fixture
 from test_lifecycle_continuation import approve, newest_claim
-from test_lifecycle_fetch import command
+from test_lifecycle_fetch import command, transport
+from test_lifecycle_owner_finish import FinishClient
 import test_runner as fixtures
 
 
@@ -25,8 +26,8 @@ def settings(cfg, field, integration):
     core.save(cfg[field], value)
 
 
-def story(tmp_path, monkeypatch, enabled=False):
-    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+def story(tmp_path, monkeypatch, enabled=False, *, setup=None):
+    cfg, hub, runner = setup or configured_service(tmp_path, monkeypatch)
     hub.issues[1]["body"] = "## Story\nSynthetic story.\n\n- AC-1: Deliver the change."
     # Re-attest the edited synthetic scope before dispatch.
     hub.event(1, "approved", "owner")
@@ -67,7 +68,7 @@ def story(tmp_path, monkeypatch, enabled=False):
                            "user": {"login": cfg["actors"]["runner"]},
                            "head": {"sha": publications[-2][1],
                            "ref": self.branch, "repo": {"full_name": cfg["repository"]}},
-                           "base": {"ref": "main", "repo": {"full_name": cfg["repository"]}}}
+                           "base": {"ref": cfg["base_branch"], "repo": {"full_name": cfg["repository"]}}}
                 self.client.hub.prs[9] = deepcopy(self.pr)
                 return deepcopy(self.pr)
             if path == "/pulls/9":
@@ -90,6 +91,92 @@ def story(tmp_path, monkeypatch, enabled=False):
     monkeypatch.setattr(api, "draft", fixed_draft)
     monkeypatch.setattr(api, "merge_evidence", lambda *a: "pending")
     return cfg, hub, runner, calls, publications
+
+
+def test_working_branch_delivery_through_cleanup(tmp_path, monkeypatch):
+    cfg, hub, runner, remote, _, network = transport(tmp_path, monkeypatch)
+    target = "team/develop"
+    command(remote, "branch", "-m", target)
+    start = command(remote, "rev-parse", "HEAD")
+    cfg["base_branch"] = target
+    core.save(cfg["config_path"], dict(core.read(cfg["config_path"]), base_branch=target))
+    _, _, _, _, publications = story(tmp_path, monkeypatch, enabled=True, setup=(cfg, hub, runner))
+    for row in hub.workflow_attempts.values():
+        row["head_branch"] = "main"
+    service.poll(cfg, hub.client(), clock=lambda: 100)
+    claim = newest_claim(cfg)
+    assert claim["start_commit"] == start != command(remote, "rev-parse", "main")
+    assert [kind for kind, _ in publications] == ["push", "pr", "checker"]
+    assert publications[1][1]["base"] == target
+    pr = hub.prs[9]
+    workflow = FinishClient(hub, "workflow")
+    event = {"repository": {"default_branch": "main"}, "pull_request": pr}
+    core.pr_event(cfg, workflow, dict(event, action="opened"))
+    assert core.state(hub.issues[1]) == "pr-open"
+    command(remote, "fetch", cfg["repository_root"], claim["branch"])
+    assert command(remote, "rev-parse", "FETCH_HEAD") == pr["head"]["sha"]
+    command(remote, "merge", "--no-ff", "-m", "merge story", "FETCH_HEAD")
+    pr.update(state="closed", merged=True, merge_commit_sha=command(remote, "rev-parse", "HEAD"))
+    core.pr_event(cfg, workflow, dict(event, action="closed"))
+    assert core.state(hub.issues[1]) == "merged" and hub.issues[1]["state"] == "closed"
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True, clock=lambda: 200)
+    assert newest_claim(cfg)["cleaned"] and not Path(claim["worktree"]).exists()
+    assert [args[-1] for args, _ in network] == ["refs/heads/" + target] * 2
+
+
+def test_close_failure_recovers_on_workflow_rerun(tmp_path, monkeypatch):
+    cfg = dict(policy(tmp_path), base_branch="team/develop")
+    hub = Hub(cfg)
+    pr = owner_merge_fixture(cfg, hub)
+    pr["base"]["ref"] = cfg["base_branch"]
+    event = {"repository": {"default_branch": "main"}, "action": "closed", "pull_request": pr}
+    client = FinishClient(hub, "workflow")
+    request = client.request
+
+    def refuse_close(method, path, data=None):
+        if method == "PATCH":
+            raise core.Unavailable("close failed")
+        return request(method, path, data)
+
+    monkeypatch.setattr(client, "request", refuse_close)
+    with pytest.raises(core.Unavailable, match="close failed"):
+        core.pr_event(cfg, client, event)
+    assert hub.issues[1]["state"] == "open"
+    rerun = dict(cfg, state_dir=str(tmp_path / "rerun"), uncertain_workflow_resume=True)
+    for _ in range(2):
+        core.pr_event(rerun, FinishClient(hub, "workflow"), event)
+    assert hub.issues[1]["state"] == "closed"
+    assert sum(call[0] == "PATCH" for call in hub.calls) == 1
+    assert sum(call[0] == "POST" for call in hub.calls) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "default", "malformed_default", "unmerged", "unreviewed", "wrong_stop", "unsynced",
+])
+def test_workflow_leaves_issue_open_without_verified_working_branch_merge(tmp_path, case):
+    cfg = dict(policy(tmp_path), base_branch="main" if case == "default" else "team/develop")
+    hub = Hub(cfg)
+    if case == "wrong_stop":
+        pr = owner_merge_fixture(cfg, hub, reason="execution_failed")
+    else:
+        pr = pr_fixture(cfg, hub)
+        hub.event(1, "pr-open", "workflow")
+        pr.update(state="closed", merged=case != "unmerged", merge_commit_sha="b" * 40)
+    pr["base"]["ref"] = cfg["base_branch"]
+    event = {"repository": {"default_branch": "main"}, "action": "closed", "pull_request": pr}
+    if case == "malformed_default":
+        event["repository"]["default_branch"] = ["main"]
+    workflow = FinishClient(hub, "workflow")
+    if case == "unsynced":
+        hub.fail_write = "before"
+    if case == "unreviewed":
+        pr["head"]["sha"] = "c" * 40
+        with pytest.raises(core.Unavailable, match="no trusted successful task review"):
+            core.pr_event(cfg, workflow, event)
+    else:
+        core.pr_event(cfg, workflow, event)
+    assert hub.issues[1]["state"] == "open"
+    assert not any(call[0] == "PATCH" for call in hub.calls)
 
 
 def test_passing_review_with_delivery_off_saves_reviewed_continuation(tmp_path, monkeypatch):
