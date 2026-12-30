@@ -470,7 +470,10 @@ def snapshot(pr):
 
 
 def release_work(runner, config, job, opts):
-    paths = runner.git(config, "diff", "--name-only", "-z", job["base_commit"], job["head_commit"]).split("\0")
+    paths = runner.git(config, "diff", "--no-renames", "--name-only", "-z",
+                       job.get("review_base") or job["base_commit"], job["head_commit"]).split("\0")
+    if paths and paths[-1] == "":
+        paths.pop()
     return opts.get("release", False) or any(
         fnmatch.fnmatchcase(path.lower(), pattern.lower())
         for path in paths if path for pattern in RELEASE_PATHS + opts.get("release_paths", []))

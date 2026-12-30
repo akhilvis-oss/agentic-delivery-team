@@ -796,13 +796,57 @@ def test_uncertain_auto_merge_cancellation_is_not_replayed(delivery):
     assert sum(w[0] == "DISABLE" for w in client.writes) == 1
 
 
+def commit_file(config, path):
+    file = Path(config["worktree"]) / path
+    file.parent.mkdir(exist_ok=True)
+    file.write_text("content\n")
+    runner.git(config, "add", path)
+    return fixtures.commit(config)
+
+
+@pytest.mark.parametrize("first_path,with_review_base,expected", [
+    ("CHANGELOG.md", True, True),
+    ("app.py", True, False),
+    ("CHANGELOG.md", False, False),
+])
+def test_release_work_across_rounds(setup, first_path, with_review_base, expected):
+    config, _, _, job = setup
+    if with_review_base:
+        job["review_base"] = job["base_commit"]
+    job["base_commit"] = commit_file(config, first_path)
+    job["head_commit"] = commit_file(config, "lib.py")
+
+    assert integration.release_work(runner, config, job, {}) is expected
+
+
+def test_release_work_single_round_without_review_base(setup):
+    config, _, _, job = setup
+    job["head_commit"] = commit_file(config, "docs/release-notes.md")
+
+    assert integration.release_work(runner, config, job, {})
+
+
+def test_release_work_detects_renamed_changelog(setup):
+    config, _, _, job = setup
+    job["base_commit"] = commit_file(config, "CHANGELOG.md")
+    repo = Path(config["worktree"])
+    (repo / "docs").mkdir()
+    (repo / "CHANGELOG.md").rename(repo / "docs/history.md")
+    runner.git(config, "add", "CHANGELOG.md", "docs/history.md")
+    job["head_commit"] = fixtures.commit(config)
+
+    assert runner.git(config, "diff", "-M", "--name-only",
+                      job["base_commit"], job["head_commit"]) == "docs/history.md"
+    assert integration.release_work(runner, config, job, {})
+
+
 @pytest.mark.parametrize("path", ["CHANGELOG.md", "docs/releases/v1.md", "docs/release-notes.md"])
 def test_release_notes_paths_require_owner_even_without_flag(delivery, monkeypatch, path):
     cfg, _, job, client = delivery
     actual_git = runner.git
     def git(config, *args):
-        if args[:2] == ("diff", "--name-only"):
-            return path
+        if args[:4] == ("diff", "--no-renames", "--name-only", "-z"):
+            return path + "\0"
         return actual_git(config, *args)
     monkeypatch.setattr(runner, "git", git)
     advance(delivery)

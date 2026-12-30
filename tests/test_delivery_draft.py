@@ -346,7 +346,7 @@ def test_legacy_delivery_keeps_configured_tier_and_does_not_draft(drafting):
 
     advance(case)
 
-    assert not state["reads"] and not state["diffs"]
+    assert not state["reads"] and len(state["diffs"]) == 1
     assert "chosen_tier" not in job["integration"]
     assert "Tier: standard\n" in client.pr["body"]
     assert job["integration"]["stage"] == "auto_merge_enabled"
