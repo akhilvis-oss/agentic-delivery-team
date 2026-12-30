@@ -25,13 +25,25 @@ body:
     attributes:
       label: Acceptance criteria
       description: |
-        One per line, numbered, testable. Agents copy these into the PR verbatim.
+        Write 3 to 6 required criteria, one per line. Give each one outcome in a sentence or two that the builder can check in its own environment.
+        Agents copy these into the PR verbatim.
         Example: "- AC-1: Given ..., when ..., then ..."
       value: |
         - AC-1:
         - AC-2:
+        - AC-3:
     validations:
       required: true
+  - type: textarea
+    id: nice_to_have
+    attributes:
+      label: Nice to have
+      description: Optional outcomes never stop a build or a review. The builder reports what was left out.
+  - type: textarea
+    id: builder_notes
+    attributes:
+      label: Builder notes
+      description: Put the method, exact wording and internal names here. File lists are guidance unless the pool uses them to keep stories apart.
   - type: textarea
     id: tests
     attributes:

@@ -268,10 +268,13 @@ def test_story_form_parses_and_has_no_saved_work_field():
     text = (ROOT / "starter-kit/.github/ISSUE_TEMPLATE/story.yml").read_text()
     form = parse_form_yaml(text)
     assert set(form) == {"name", "description", "title", "body"}
-    assert form["name"] == "Story" and len(form["body"]) == 11
+    assert form["name"] == "Story" and len(form["body"]) == 13
     fields = {row["id"]: row for row in form["body"] if "id" in row}
     assert fields["story"]["validations"]["required"] is True
-    assert fields["criteria"]["attributes"]["value"] == "- AC-1:\n- AC-2:\n"
+    assert fields["criteria"]["attributes"]["value"] == "- AC-1:\n- AC-2:\n- AC-3:\n"
+    for key, label in (("nice_to_have", "Nice to have"), ("builder_notes", "Builder notes")):
+        assert fields[key]["attributes"]["label"] == label
+        assert not fields[key].get("validations", {}).get("required")
     assert "continue_from" not in fields
     assert "Restart: fresh" in fields["owner_decisions"]["attributes"]["description"]
     with pytest.raises(AssertionError, match="plain YAML scalar"):

@@ -10,6 +10,33 @@ runner = fixtures.runner
 setup = fixtures.setup
 
 
+def test_builder_and_reviewer_share_stop_and_test_rules(setup):
+    cfg, _, _, job = setup
+    job["head_commit"] = job["base_commit"]
+    job["worker"] = {"limitations": ["Private reason for the assertion change."]}
+    worker = runner.prompt_for(cfg, job, "worker")
+    reviewer = runner.prompt_for(cfg, job, "reviewer")
+    for prompt in (worker, reviewer):
+        assert "escalate design decisions" not in prompt
+        policy = prompt.split("RUNNER LIFECYCLE NOTE")[1]
+        for phrase in ("Stop and ask the owner if a required criterion cannot be met",
+                       "safety, privacy, approvals, data loss or scope",
+                       "conflicts with an approved decision or the product docs", "costly to reverse",
+                       "Must-ask lists and failed-check stops still apply", "simplest option",
+                       "re-check list stops a build only if a required criterion cannot otherwise be met",
+                       "Nice to have items never stop a build or a review",
+                       "Unless the story forbids it", "may update an existing test assertion",
+                       "Ask first if it protects approval, the review gate, privacy, isolation, data loss "
+                       "or token permissions and the story does not name that change",
+                       "only when the story removes the behaviour", "Never delete, skip or weaken"):
+            assert phrase in policy
+    assert "Nice to have items left out and each test change with its reason" in worker
+    assert "private limitations field" in worker
+    assert "Private reason for the assertion change." in reviewer
+    assert "Check every changed test in the diff" in reviewer
+    assert "Ignore the Nice to have section" in runner.prompt_for(cfg, job, "readiness")
+
+
 @pytest.mark.parametrize("kind,role", [("work", "worker"), ("work", "reviewer"), ("review", "reviewer")])
 @pytest.mark.parametrize("round_number", [1, 2])
 def test_lifecycle_note_survives_project_and_agent_text(setup, kind, role, round_number):

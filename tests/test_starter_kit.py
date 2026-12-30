@@ -251,6 +251,37 @@ def test_handoff_and_story_rules_point_to_the_dry_run():
     assert "not as lists of specific tests" in stories
 
 
+def test_story_rules_and_form_separate_required_outcomes_from_guidance():
+    rules = _rule_section((KIT / "PRODUCT_AGENT.md").read_text(), 5)
+    form = (KIT / ".github/ISSUE_TEMPLATE/story.yml").read_text()
+    for text in (rules, form):
+        for phrase in ("3 to 6", "one outcome in a sentence or two", "check in its own environment",
+                       "Builder notes", "method, exact wording and internal names",
+                       "File lists are guidance unless the pool uses them to keep stories apart",
+                       "Nice to have", "never stop a build or a review", "reports what was left out"):
+            assert phrase in text
+
+
+def test_agent_agreement_covers_stops_and_test_changes():
+    text = (KIT / "AGENTS.md").read_text()
+    for phrase in ("Builders and reviewers stop and ask", "required criterion cannot be met",
+                   "safety, privacy, approvals, data loss or scope", "must-ask lists and failed-check stops",
+                   "simplest option", "optional items left out", "each test change with its reason",
+                   "the story forbids it", "the story itself makes wrong", "Ask first",
+                   "approval, the review gate, privacy, isolation, data loss or token permissions",
+                   "only when the story removes the behaviour", "Never delete, skip or weaken",
+                   "check every changed test in the diff"):
+        assert phrase in text
+
+
+def test_dry_run_limits_new_requirements():
+    guide = (KIT / "docs/dry-run.md").read_text()
+    assert "impossible to meet or check in the builder's environment" in guide
+    assert "contradictory or stricter than delivery needs" in guide
+    assert "only to protect safety or privacy, prevent lost work or make the story work" in guide
+    assert "Put other suggestions in **Builder notes** or **Nice to have**" in guide
+
+
 def test_dry_run_guide_has_its_steps_in_order():
     guide = (KIT / "docs" / "dry-run.md").read_text()
     for heading in ("## What goes in, and what doesn't", "## Ground rules", "## Steps", "## Report format",
