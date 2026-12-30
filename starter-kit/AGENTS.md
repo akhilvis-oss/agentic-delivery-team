@@ -22,12 +22,14 @@ Every coding agent working in this repository follows this agreement. The **owne
 - When the local task runner is used, **leave your changes uncommitted**; the runner validates and commits them. Never write to `.git`.
 
 ## Assumptions and escalation
-- Proceed on reasonable assumptions within approved scope, and record each one in the PR's `## Assumptions` section. They don't need individual approval.
-- **Escalate instead of assuming** when a choice:
-  - conflicts with an approved decision or the product docs;
-  - is on the must-ask list below;
-  - creates a commitment that would be costly to reverse.
-- When the story itself is unclear or contradictory, stop and ask; don't guess the product intent.
+- Builders and reviewers stop and ask the owner if a required criterion cannot be met or a choice affects safety, privacy, approvals, data loss or scope, conflicts with an approved decision or the product docs, or would be costly to reverse. All must-ask lists and failed-check stops still apply.
+- A story's re-check list stops a build only if a required criterion cannot otherwise be met. **Nice to have** items never stop a build or a review. **Builder notes** guide implementation. File lists are guidance unless the pool uses them to keep stories apart.
+- Otherwise the builder picks the simplest option within scope. Report choices, assumptions, optional items left out and each test change with its reason in the PR's `## Assumptions` section. When the runner opens the PR, use the private result's `limitations` field for the reviewer instead.
+
+## Existing tests
+- Unless the story forbids it, the builder may update an existing test assertion that the story itself makes wrong. Ask first if it protects approval, the review gate, privacy, isolation, data loss or token permissions and the story does not name that change.
+- Remove a test only when the story removes the behaviour it covers. Never delete, skip or weaken a test to make a check pass.
+- Reviewers check every changed test in the diff against the story and the builder's reasons.
 
 ## Must-ask (stop and ask the owner)
 - Changing scope, priorities or anything in `docs/product/`.

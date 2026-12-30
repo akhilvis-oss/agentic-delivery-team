@@ -144,8 +144,7 @@ def validate_local(cfg):
             raise ValueError(
                 "Service state and owned worktrees must be outside source repository"
             )
-    if not core.ID.fullmatch(cfg.get("base_branch", "main")):
-        raise ValueError("Invalid base branch")
+    core.validate_base_branch(cfg.get("base_branch", "main"))
 
 
 def validate_build_users(cfg):
@@ -2038,6 +2037,8 @@ def main(argv=None):
         )
         print(json.dumps(watchdog(cfg, client)))
         return 0
+    if args.action in {"serve", "run-once", "enqueue-only"}:
+        core.validate_base_branch(cfg.get("base_branch", "main"))
     if args.action == "serve" and "_ADT_SUPERVISOR" in os.environ:
         from lifecycle.supervisor import Worker
 

@@ -31,6 +31,19 @@ def proofs(cfg, hub):
             if r["kind"] == "finish"]
 
 
+def test_default_branch_workflow_can_finish_working_branch_story(tmp_path):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="draft")
+    event = owner_label(hub)
+    workflow = FinishClient(hub, "workflow")
+    cfg["base_branch"] = "team/develop"
+    core.guard_issue(cfg, workflow, 1)
+    assert issue["state"] == "closed"
+    finish, = core.decision_records(cfg, hub.client(), issue)
+    assert finish["kind"] == "finish" and finish["event"] == event["id"]
+
+
 def finish_record(cfg, event=102, **kwargs):
     fields = dict(kind="finish", event=event, reason="finished_by_owner")
     fields.update(kwargs)

@@ -28,7 +28,8 @@ including saved-work continuations. The switch must be a boolean and defaults to
 checks, then independent review; correction rounds retain their existing budget.
 Readiness uses the reviewer model and read-only flags, reads the story, `AGENTS.md`
 and its named documents, and checks contradictions, uncheckable criteria and
-commit-denied paths unless explicitly owner-delivered. A worktree fingerprint
+commit-denied paths unless explicitly owner-delivered. The readiness prompt
+tells the reviewer to ignore **Nice to have**. A worktree fingerprint
 guards the session. Questions stop at round 1 with `readiness_question`; safe
 questions are quoted unchanged, while the existing public-question filter
 withholds unsafe text. Answer under **Owner decisions**, then re-approve.
@@ -149,7 +150,8 @@ The worker reports `ready_for_review` only after required checks pass. An
 unavailable environment, dependency or tool stops immediately; exhausted attempts
 or unrelated failures also stop with `blocked` and the `blocked_check` category.
 The worker must never install dependencies, substitute configured tools, change
-test configuration to pass, or delete or skip tests. The bound is a prompt rule,
+test configuration to pass, or delete, skip or weaken tests to make a check pass.
+Only remove a test when the story removes the behaviour it covers. The bound is a prompt rule,
 not a count independently enforced by the runner; the runner's required-test run
 after delivery is unchanged and still decides. No blocked phase is replayed except a system retry, which re-runs a phase that ended with a listed exit code; an interrupted phase is still never replayed.
 Exploratory searches, lookups and listings may fail normally; recover and continue.

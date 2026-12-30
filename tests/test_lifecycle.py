@@ -69,6 +69,7 @@ class Hub:
         self.prs = {}
         self.workflow_attempts = {}
         self.workflow_reads = []
+        self.default_branch = "main"
         self.calls = []
         self.fail_read = False
         self.fail_write = None
@@ -228,6 +229,8 @@ class Client:
             self.hub.workflow_reads.append((self.role, path))
             return copy.deepcopy(self.hub.workflow_attempts[tuple(map(int, run.groups()))])
         self.hub.calls.append((method, path, copy.deepcopy(data)))
+        if method == "GET" and path == "/":
+            return {"full_name": self.cfg["repository"], "default_branch": self.hub.default_branch}
         if method == "DELETE" and re.fullmatch(r"/issues/\d+/labels/status%3A(?:draft|approved)", path):
             if self.hub.fail_write:
                 raise core.Unavailable("label removal failed")
@@ -2350,6 +2353,16 @@ def test_trusted_gate_default_or_explicit_legacy_workflow(gate_evidence, legacy)
         client.request = request
     run["pull_requests"][0]["base"] = {"sha": pr["base"]["sha"]}
     assert core.trusted_gate(cfg, client, pr, strict_snapshot=True) == "pass"
+
+
+@pytest.mark.parametrize("action", ["serve", "run-once", "enqueue-only"])
+def test_invalid_base_branch_stops_before_service_start(tmp_path, monkeypatch, action):
+    cfg = policy(tmp_path)
+    core.save(cfg["config_path"], dict(cfg, base_branch="runner/issue-1"))
+    monkeypatch.setattr(core, "GitHub", lambda *a: pytest.fail("unexpected API construction"))
+    with pytest.raises(ValueError, match="reserves runner"):
+        service.main(["--config", cfg["config_path"], action])
+    assert not Path(cfg["state_dir"]).exists()
 
 
 @pytest.mark.parametrize('action', ['serve', 'run-once'])

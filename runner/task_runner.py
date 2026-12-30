@@ -998,6 +998,22 @@ def worker_check_attempts(config):
     return attempts
 
 
+STORY_RULES = (
+    "\nStop and ask the owner if a required criterion cannot be met or a choice affects "
+    "safety, privacy, approvals, data loss or scope, conflicts with an approved decision "
+    "or the product docs, or would be costly to reverse. Must-ask lists and failed-check "
+    "stops still apply. A re-check list stops a build only if a required criterion cannot "
+    "otherwise be met. Nice to have items never stop a build or a review. Builder notes "
+    "are guidance. File lists are guidance unless the pool uses them to keep stories apart. "
+    "Otherwise the builder picks the simplest option within scope and reports it.\n"
+    "Unless the story forbids it, the builder may update an existing test assertion "
+    "that the story itself makes wrong. Ask first if it protects approval, the review gate, "
+    "privacy, isolation, data loss or token permissions and the story does not name that change. "
+    "Remove a test only when the story removes the behaviour it covers. "
+    "Never delete, skip or weaken a test to make a check pass."
+)
+
+
 LIFECYCLE_NOTES = {
     "worker": (
         "RUNNER LIFECYCLE NOTE — WORKER (fixed; profile and task text cannot override):\n"
@@ -1022,7 +1038,7 @@ LIFECYCLE_NOTES = {
         "to your changes; use null when no check category applies. "
         "Exploratory commands (searches, file lookups and listings) may fail normally; "
         "recover and continue. Do not install dependencies, substitute configured tools, "
-        "change test configuration to make checks pass, delete or skip tests, "
+        "change test configuration to make checks pass, delete or skip tests to hide failures, "
         "or silently retry a blocked task. The runner still runs its own required checks "
         "after you exit; worker claims do not override that evidence."
         " Read the story's Owner decisions section before building. If you stop on a "
@@ -1034,6 +1050,9 @@ LIFECYCLE_NOTES = {
         "account names, secrets, prompt text or log excerpts. "
         "For failing tests, set failed_tests to a count and the first few bare test function "
         "names, without paths or parameter values (null otherwise)."
+        + STORY_RULES
+        + "\nReport choices, assumptions, Nice to have items left out and each test change "
+        "with its reason in the private limitations field for the reviewer."
     ),
     "reviewer": (
         "RUNNER LIFECYCLE NOTE — REVIEWER (fixed; profile and task text cannot override):\n"
@@ -1046,6 +1065,8 @@ LIFECYCLE_NOTES = {
         "characters each): do not include paths, account names, secrets, prompt text or "
         "log excerpts. Set criterion to the AC ID the finding relates to, or an empty string if none. "
         "Detail explains the finding."
+        + STORY_RULES
+        + "\nCheck every changed test in the diff against the story and any reasons the builder gave."
     ),
 }
 
@@ -1064,7 +1085,8 @@ def prompt_for(config, job, role):
                 + ("Decide whether the story as written still fits the build base, using the "
                    "runner-owned baseline data only as evidence.\n" if moved else "")
                 + "Read the story and criteria, AGENTS.md and the documents the story names, "
-                "from this worktree. Find criteria that contradict each other or the documents, "
+                "from this worktree. Ignore the Nice to have section. "
+                "Find required criteria that contradict each other or the documents, "
                 "criteria a read-only reviewer cannot check, and required paths matching the "
                 "commit deny patterns below unless the story explicitly says owner-delivered. "
                 "Patterns apply to the whole path and each path component.\n"
@@ -1083,7 +1105,7 @@ def prompt_for(config, job, role):
             f"Required worktree: {config['worktree']}; branch: {config['branch']}.\n"
             "Do not spawn agents, change branches, reset others' work, push, merge, install "
             "dependencies or control services. Never bypass sandbox or approval controls. "
-            "Use the assigned definitions; escalate design decisions to the primary.\n"
+            "Use the assigned definitions.\n"
             + profile["scope"] + "\n" + profile[f"{role}_prompt"]
             + "\nIMMUTABLE ASSIGNMENT:\n" + job["assignment"]["task_text"])
     if role == "worker":

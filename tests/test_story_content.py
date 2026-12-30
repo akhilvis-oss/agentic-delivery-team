@@ -197,6 +197,28 @@ def test_every_closing_spelling_preserves_reference(keyword, reference, separato
     assert integration.without_closing_keywords(source) == "Before [keyword removed] " + reference + " after"
 
 
+@pytest.mark.parametrize("heading", ["##", "###"], ids=["product", "issue-form"])
+def test_optional_work_is_approvable_and_stays_out_of_pr_criteria(delivery, tmp_path, heading):  # noqa: F811
+    required = "- AC-1: Show matches.\n- AC-2: Show empty results.\n- AC-3: Allow another search."
+    story = (f"{heading} Acceptance criteria\n{required}\n\n"
+             f"{heading} Nice to have\nShow a count.\n\n{heading} Builder notes\nUse a helper.")
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    client = hub.client("workflow")
+    core.attest_approval(cfg, client, story_event(cfg, hub, story, picker=True))
+    record, = core.records(cfg, client.comments(1), 1)
+    assert record["kind"] == "approval"
+
+    config, _, job, _ = delivery
+    job["assignment"]["task_text"] = story
+    job["worker"] = {"limitations": ["Private builder explanation."]}
+    body = integration.body_for(runner.self_module(), config, job, {"repository": "example/kit"},
+                                config["integration"], "synthetic-receipt")
+    assert required + "\n\n## Owner decisions" in body
+    assert "Show a count" not in body and "Use a helper" not in body
+    assert "builder's private result" in body and "Private builder explanation" not in body
+
+
 def test_delivery_sanitizes_only_copied_story_sections(delivery):  # noqa: F811
     config, _, job, _ = delivery
     job["assignment"]["task_text"] = (
