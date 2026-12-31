@@ -908,6 +908,10 @@ def dependency_numbers(task):
     return ()
 
 
+def heavy_story(task):
+    return "**Load:** heavy" in task.splitlines()
+
+
 TOOL_WAITS = {
     "agent": "The agent program is unavailable.",
     "version": "The agent version check failed.",
@@ -1570,9 +1574,12 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 # Hold one place through dispatch and run_once, including recovery
                 # and system retries. Each claim in the poll must acquire its own.
                 worker = cfg.get("_supervisor")
+                admitted = False
                 if (worker and claim["stage"] in {"claimed", "dispatched", "enqueued"}
-                        and core.can_start(issue) and not worker.acquire(places)):
-                    continue
+                        and core.can_start(issue)):
+                    admitted = worker.acquire(places, heavy=heavy_story(claim["task"]))
+                    if not admitted:
+                        continue
                 # The current all-issues listing already proves closed/final stories
                 # cannot execute. Keep fresh evidence checks for claims that can.
                 finished = not core.can_start(issue)
@@ -1606,7 +1613,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                                 and not completed_job.get("delivery_retired") and (completed_job.get("stop_saving")
                                 or completed_job["status"] == "ready_for_integration"
                                 or runner.integration_api().options(completed_config))):
-                            if not worker or worker.acquire(places):
+                            if admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"])):
                                 runner.run_once(completed_config, task_id=claim["job"])
                     events = client.events(claim["issue"])
                     canonical, _ = core.canonical_state(cfg, events)
