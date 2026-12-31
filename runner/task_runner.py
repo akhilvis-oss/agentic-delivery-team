@@ -1998,7 +1998,7 @@ def publish_receipt(config, path, job, client=None):
 
 def enqueue(config, task_id, task_text, *, kind="work", base=None, head=None, delay=0,
             after_task=None, scopes=(), github_number=None, lifecycle=None, review_base=None, primary_context=None,
-            continuation=None):
+            continuation=None, base_branch=None):
     if not ID.fullmatch(task_id) or not 0 <= delay <= 86400 or kind not in {"work", "review"}:
         raise ValueError("Invalid task ID, kind or delay")
     state = private_dir(config["state_dir"])
@@ -2043,6 +2043,9 @@ def enqueue(config, task_id, task_text, *, kind="work", base=None, head=None, de
                 or type(lifecycle["primary"]) is not bool):
             raise ValueError("Invalid lifecycle assignment binding")
         assignment["lifecycle"] = dict(lifecycle)
+    if base_branch is not None:
+        lifecycle_api().validate_base_branch(base_branch)
+        assignment["base_branch"] = base_branch
     job = {"id": task_id, "status": "queued", "created_at": now(), "updated_at": now(),
            "base_commit": base, "assignment": assignment, "assignment_sha256": digest(assignment),
            "not_before_epoch": time.time() + delay, "round": 0, "github_number": github_number}
@@ -2116,6 +2119,7 @@ def service_claim_owns(cfg, config, job):
             and claim.get("issue") == binding.get("issue")
             and claim.get("event") == binding.get("event")
             and claim.get("primary") == binding.get("primary")
+            and claim.get("base_branch") == job["assignment"].get("base_branch")
             and Path(config["state_dir"]).resolve() ==
             (Path(cfg["state_dir"]) / "jobs" / job["id"] / "runner-state").resolve()
             and claim.get("task") == job["assignment"]["task_text"]

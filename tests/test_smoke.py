@@ -204,7 +204,7 @@ class EvidenceClient:
         return {"labels": [{"name": "status:needs-owner"}]}
 
 
-def evidence_setup(tmp_path):
+def evidence_setup(tmp_path, *, target=None):
     cfg = config(tmp_path)
     cfg["repository"] = "akhilvis-oss/adt-smoke"
     pr = recording("smoke-pr3-open.json")
@@ -216,12 +216,15 @@ def evidence_setup(tmp_path):
     pr = copy.deepcopy(pr)
     pr["head"]["ref"] = "runner/" + job
     pr["body"] = "Closes #10"
+    if target is not None:
+        pr["base"]["ref"] = target
     head = pr["head"]["sha"]
     specs = [
         ("draft", "approved", dict(kind="approval", approved_by=cfg["actors"]["owner"], scope_sha256="a" * 64)),
         ("approved", "dispatched", {}),
         ("in-progress", "committed", dict(commit=head)),
-        ("in-review", "in-review", dict(kind="review", outcome="ready_for_integration", commit=head)),
+        ("in-review", "in-review", dict(kind="review", outcome="ready_for_integration",
+                                        commit=head, base_branch=target)),
         ("pr-open", "needs-owner", dict(reason="owner_merge_required", commit=head, pr=pr["number"]))]
     comments = []
     for index, (source, target, kwargs) in enumerate(specs):
@@ -243,6 +246,14 @@ def evidence_setup(tmp_path):
         ("GET", f"/repos/{cfg['repository']}/actions/runs/{run['id']}"):
             "smoke-pr3-review-gate-run-open.json"})
     return policy, client, gate_client
+
+
+def test_smoke_checks_the_branch_recorded_in_review(tmp_path, monkeypatch):
+    policy, client, _ = evidence_setup(tmp_path, target="team/trunk")
+    monkeypatch.setattr(core, "trusted_gate", lambda *a, **kw: "pass")
+    assert smoke.evidence(policy, client, 10) == (6, True, "owner_merge_required")
+    client.pr["base"]["ref"] = "main"
+    assert smoke.evidence(policy, client, 10)[0] == 3
 
 
 def test_all_six_conditions_with_recorded_gate(tmp_path, monkeypatch):

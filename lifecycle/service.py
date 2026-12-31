@@ -7,6 +7,7 @@ import base64
 import contextlib
 import datetime as dt
 import fcntl
+from functools import cache
 import importlib.util
 import json
 import os
@@ -144,7 +145,8 @@ def validate_local(cfg):
             raise ValueError(
                 "Service state and owned worktrees must be outside source repository"
             )
-    core.validate_base_branch(cfg.get("base_branch", "main"))
+    if "base_branch" in cfg:
+        core.validate_base_branch(cfg["base_branch"])
 
 
 def validate_build_users(cfg):
@@ -435,13 +437,14 @@ def prepare_continuation(cfg, claim):
     return []
 
 
-def fetch_target(cfg):
+def fetch_target(cfg, *, branch=None):
     """Fetch with an App-only credential in an isolated repository, never origin.
 
     Source config (helpers, URL rewrites, includes and headers) cannot see the
     credential. Only the fetched objects cross back into the managed repository.
     """
     try:
+        branch = core.base_branch(cfg, saved={"base_branch": branch} if branch is not None else {})
         if "runner" not in cfg.get("app_auth", {}):
             raise core.Unavailable("Runner App authentication required")
         template = core.read(cfg["runner_config"])
@@ -480,7 +483,7 @@ def fetch_target(cfg):
             isolated("init", "--bare", "--template=")
             isolated("fetch", "--no-tags", "--no-recurse-submodules",
                      "https://github.com/" + cfg["repository"] + ".git",
-                     "refs/heads/" + cfg.get("base_branch", "main"), authenticated=True)
+                     "refs/heads/" + branch, authenticated=True)
             head = isolated("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
             if not re.fullmatch(r"[0-9a-f]{40}", head):
                 raise core.Unavailable("Invalid fetched commit")
@@ -489,6 +492,13 @@ def fetch_target(cfg):
     except (app_tokens.AuthenticationError, core.Unavailable, OSError,
             ValueError, subprocess.SubprocessError):
         raise core.Unavailable("target_branch_fetch_failed") from None
+
+
+def fetch_claim_target(cfg, claim):
+    branch = core.base_branch(cfg, saved=claim)
+    if branch == core.base_branch(cfg, saved={}):
+        return fetch_target(cfg)
+    return fetch_target(cfg, branch=branch)
 
 
 def recover_start_commit(cfg, claim, runner):
@@ -517,6 +527,7 @@ def recover_start_commit(cfg, claim, runner):
     if (job["id"] != claim["job"] or job.get("github_number") != claim["issue"]
             or assignment.get("lifecycle") != binding
             or assignment["task_text"] != claim["task"]
+            or assignment.get("base_branch") != claim.get("base_branch")
             or assignment["kind"] != "work" or assignment["after_task"] is not None
             or not isinstance(start, str) or not re.fullmatch(r"[0-9a-f]{40}", start)
             or head != (job.get("head_commit") or start)):
@@ -680,7 +691,7 @@ def cleanup(cfg, claim, issue, events=(), *, client=None, pr_client=None):
     if branch.returncode == 0:
         head = branch.stdout.strip()
         try:
-            target = fetch_target(cfg)
+            target = fetch_claim_target(cfg, claim)
         except core.Unavailable:
             claim["cleanup_pending"] = "target_branch_fetch_failed"
             return
@@ -1170,6 +1181,9 @@ def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
             pr_client.check()
     except core.StatusLabelError:
         skipped.add(number)
+    except core.DefaultBranchUnavailable:
+        cfg["_poll_cache"].setdefault("default_branch_waiting", []).append(number)
+        skipped.add(number)
     except core.WorkflowRecordConflict as exc:
         failed.add(number)
         fresh = client.issue(exc.issue)
@@ -1366,6 +1380,22 @@ def tool_wait(cfg, runner, template):
     return None
 
 
+@contextlib.contextmanager
+def poll_repository(cfg, client):
+    @cache
+    def read():
+        try:
+            return client.request("GET", "/")
+        except core.Unavailable:
+            return None
+
+    cfg["_poll_repository"] = read
+    try:
+        yield read
+    finally:
+        cfg.pop("_poll_repository")
+
+
 def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
          pending_hook=None, full_list=False, pr_client=None):
     if pr_client is not None:
@@ -1375,7 +1405,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
     root = core.private(cfg["state_dir"])
     claims_dir = core.private(root / "claims")
     core.private(cfg["worktree_root"])
-    with pr_setup_boundary(pr_client), core.lock(root / "service.lock") as acquired:
+    with (pr_setup_boundary(pr_client), core.lock(root / "service.lock") as acquired,
+          (poll_repository(cfg, client) if acquired else contextlib.nullcontext()) as repository):
         if not acquired:
             return []
         try:
@@ -1416,6 +1447,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
         cache = {"issues": rows, "full_at": listing_at if full else cache["full_at"],
                  **({"completed_listing_at": cache["completed_listing_at"]}
                     if cache and "completed_listing_at" in cache else {})}
+        if not full:
+            changed.update(cfg["_poll_cache"].get("default_branch_waiting", ()))
         cfg["_poll_cache"] = cache
         all_issues = list(rows.values())
         heartbeat_failure = root / "public-heartbeat-failure.json"
@@ -1518,6 +1551,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 path = claims_dir / (job + ".json")
                 if path.exists():
                     continue
+                target = core.base_branch(cfg, repository=repository)
                 # Persist the event-specific claim and frozen scope BEFORE any action.
                 claim = dict(
                     job=job,
@@ -1528,6 +1562,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     stage="claimed",
                     created_at=core.now(),
                     branch="runner/" + job,
+                    base_branch=target,
                     worktree=str(Path(cfg["worktree_root"]) / job),
                 )
                 if continuation(cfg, client, claim, claims_dir, pr_client=pr_client) is False:
@@ -1710,6 +1745,10 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     if "delivery_settings" not in claim:
                         claim["delivery_settings"] = template["integration"]
                         core.save(path, claim)
+                    if (claim.get("error") == "target_branch_fetch_failed" and "base_branch" in cfg
+                            and "start_commit" not in claim and "review_base" not in claim):
+                        # The initial fetch never succeeded. An explicit policy fix can retry it.
+                        claim["base_branch"] = core.base_branch(cfg)
                     tool = tool_wait(cfg, runner, template)
                     if tool:
                         claim["waiting"] = {"tool": tool}
@@ -1718,7 +1757,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     if claim.get("continued_from"):
                         if "review_base" not in claim:
                             try:
-                                claim["review_base"] = fetch_target(cfg)
+                                claim["review_base"] = fetch_claim_target(cfg, claim)
                             except core.Unavailable:
                                 claim["error"] = "target_branch_fetch_failed"
                                 core.save(path, claim)
@@ -1732,7 +1771,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                             continue
                     if "start_commit" not in claim:
                         try:
-                            claim["start_commit"] = fetch_target(cfg)
+                            claim["start_commit"] = fetch_claim_target(cfg, claim)
                         except core.Unavailable:
                             claim["error"] = "target_branch_fetch_failed"
                             core.save(path, claim)
@@ -1798,6 +1837,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         start = recover_start_commit(cfg, claim, runner)
                         if start is None:
                             try:
+                                # Only older versions dispatched before fetching a start.
                                 start = fetch_target(cfg)
                             except core.Unavailable:
                                 claim["error"] = "target_branch_fetch_failed"
@@ -1831,6 +1871,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                             claim["task"],
                             github_number=claim["issue"],
                             lifecycle=binding,
+                            base_branch=claim.get("base_branch"),
                             review_base=claim.get("review_base"),
                             primary_context=claim.get("primary_context"),
                             continuation=({"commit": claim["continued_from"],
@@ -1843,6 +1884,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         if (
                             existing["assignment"].get("lifecycle") != binding
                             or existing["assignment"]["task_text"] != claim["task"]
+                            or existing["assignment"].get("base_branch") != claim.get("base_branch")
                         ):
                             raise core.IntegrityError("Claim/job binding mismatch")
                     if claim.get("delivery_source"):
@@ -2123,8 +2165,8 @@ def main(argv=None):
         )
         print(json.dumps(watchdog(cfg, client)))
         return 0
-    if args.action in {"serve", "run-once", "enqueue-only"}:
-        core.validate_base_branch(cfg.get("base_branch", "main"))
+    if args.action in {"serve", "run-once", "enqueue-only"} and "base_branch" in cfg:
+        core.validate_base_branch(cfg["base_branch"])
     if args.action == "serve" and "_ADT_SUPERVISOR" in os.environ:
         from lifecycle.supervisor import Worker
 

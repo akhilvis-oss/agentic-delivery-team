@@ -415,6 +415,38 @@ def test_create_pr_and_checker_bound_to_exact_head(delivery):
     assert runner.read(path)["integration"]["stage"] == "auto_merge_enabled"
 
 
+@pytest.mark.parametrize(("policy", "saved", "expected"), [
+    ({}, {}, "main"),
+    ({"base_branch": "release"}, {}, "release"),
+    ({"base_branch": "release"}, {"base_branch": "team/trunk"}, "team/trunk"),
+])
+def test_delivery_binds_creation_and_rechecks_to_story_base(delivery, monkeypatch, policy, saved, expected):
+    config, path, job, client = delivery
+    core = runner.lifecycle_api()
+    cfg = {**core.load_config(None), **policy}
+    if "base_branch" not in policy:
+        cfg.pop("base_branch")
+    monkeypatch.setattr(core, "load_config", lambda _: cfg)
+    job["assignment"].update(saved)
+    job["assignment_sha256"] = runner.digest(job["assignment"])
+    request = client.request
+
+    def pull(method, endpoint, data=None):
+        response = request(method, endpoint, data)
+        if method == "POST" and endpoint == "/pulls":
+            client.pr["base"]["ref"] = response["base"]["ref"] = expected
+        return response
+
+    monkeypatch.setattr(client, "request", pull)
+    advance(delivery)
+    created, = [data for method, endpoint, data in client.writes if (method, endpoint) == ("POST", "/pulls")]
+    assert created["base"] == expected
+    integration.bound_pr(client, cfg, config, runner.read(path), job["integration"])
+    client.pr["base"]["ref"] = "other"
+    with pytest.raises(ValueError, match="PR binding changed"):
+        integration.bound_pr(client, cfg, config, runner.read(path), job["integration"])
+
+
 def test_p2_only_promoted_review_publishes_with_original_history(delivery):
     _, path, job, client = delivery
     job["review"]["findings"] = [

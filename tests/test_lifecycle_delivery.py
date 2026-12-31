@@ -26,7 +26,7 @@ def settings(cfg, field, integration):
     core.save(cfg[field], value)
 
 
-def story(tmp_path, monkeypatch, enabled=False, *, setup=None):
+def story(tmp_path, monkeypatch, enabled=False, *, setup=None, pr_base=None):
     cfg, hub, runner = setup or configured_service(tmp_path, monkeypatch)
     hub.issues[1]["body"] = "## Story\nSynthetic story.\n\n- AC-1: Deliver the change."
     # Re-attest the edited synthetic scope before dispatch.
@@ -68,7 +68,7 @@ def story(tmp_path, monkeypatch, enabled=False, *, setup=None):
                            "user": {"login": cfg["actors"]["runner"]},
                            "head": {"sha": publications[-2][1],
                            "ref": self.branch, "repo": {"full_name": cfg["repository"]}},
-                           "base": {"ref": cfg["base_branch"], "repo": {"full_name": cfg["repository"]}}}
+                           "base": {"ref": pr_base or cfg["base_branch"], "repo": {"full_name": cfg["repository"]}}}
                 self.client.hub.prs[9] = deepcopy(self.pr)
                 return deepcopy(self.pr)
             if path == "/pulls/9":
@@ -122,6 +122,45 @@ def test_working_branch_delivery_through_cleanup(tmp_path, monkeypatch):
     service.poll(cfg, hub.client(), run_jobs=False, full_list=True, clock=lambda: 200)
     assert newest_claim(cfg)["cleaned"] and not Path(claim["worktree"]).exists()
     assert [args[-1] for args, _ in network] == ["refs/heads/" + target] * 2
+
+
+def test_repository_default_is_saved_and_used_for_delivery(tmp_path, monkeypatch):
+    cfg, hub, runner, remote, _, network = transport(tmp_path, monkeypatch)
+    original = core.read(cfg["config_path"])
+    original.pop("base_branch")
+    core.save(cfg["config_path"], original)
+    cfg.pop("base_branch")
+    hub.default_branch = "trunk"
+    command(remote, "branch", "-m", "trunk")
+    start = command(remote, "rev-parse", "trunk")
+    _, _, _, _, publications = story(
+        tmp_path, monkeypatch, enabled=True, setup=(cfg, hub, runner), pr_base="trunk")
+
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    claim = newest_claim(cfg)
+    job, = service.jobs(cfg)
+    assert claim["start_commit"] == job["base_commit"] == start
+    assert claim["base_branch"] == job["assignment"]["base_branch"] == "trunk"
+    assert network[0][0][-1] == "refs/heads/trunk"
+    assert hub.calls.count(("GET", "/", None)) == 1
+
+    # Simulate a separate runner reloading policy with a different override.
+    core.save(cfg["config_path"], dict(original, base_branch="main"))
+    cfg["base_branch"] = "main"
+    service.poll(cfg, hub.client(), clock=lambda: 200)
+    assert [kind for kind, _ in publications] == ["push", "pr", "checker"]
+    assert publications[1][1]["base"] == "trunk"
+    assert hub.calls.count(("GET", "/", None)) == 1
+
+    pr = hub.prs[9]
+    event = {"repository": {"default_branch": "trunk"}, "pull_request": pr, "action": "opened"}
+    workflow = hub.client("workflow")
+    pr["base"]["ref"] = "main"
+    with pytest.raises(core.Unavailable, match="unsupported lifecycle base"):
+        core.pr_event(cfg, workflow, event)
+    pr["base"]["ref"] = "trunk"
+    core.pr_event(cfg, workflow, event)
+    assert core.state(hub.issues[1]) == "pr-open"
 
 
 def test_close_failure_recovers_on_workflow_rerun(tmp_path, monkeypatch):

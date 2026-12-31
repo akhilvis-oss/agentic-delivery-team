@@ -195,12 +195,51 @@ def test_fetch_uses_configured_delivery_permissions(tmp_path, monkeypatch, enabl
     assert minted == [{"fetch_enabled": True, "integration_enabled": enabled}]
 
 
-def test_fetch_defaults_to_main(tmp_path, monkeypatch):
+def test_legacy_fetch_defaults_to_main(tmp_path, monkeypatch):
     cfg, hub, runner, remote, minted, network = transport(tmp_path, monkeypatch)
     cfg.pop("base_branch")
     core.private(cfg["state_dir"])
     assert FETCH(cfg) == command(remote, "rev-parse", "main")
     assert network[0][0][-1] == "refs/heads/main"
+
+
+@pytest.mark.parametrize("failure", ["offline", None, "", "runner/managed", "../bad", "-bad", ["trunk"]])
+def test_default_discovery_retries_without_stopping_an_existing_claim(tmp_path, monkeypatch, failure):
+    from test_lifecycle_poll_budget import SinceClient
+
+    cfg, hub, runner, remote, _, network = transport(tmp_path, monkeypatch)
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    cfg.pop("base_branch")
+    hub.default_branch = "trunk"
+    command(remote, "branch", "trunk")
+    hub.issues[1]["updated_at"] = service.timestamp(650).replace("+00:00", "Z")
+    for number in (2, 3):
+        hub.issue(number)["updated_at"] = hub.issues[1]["updated_at"]
+        hub.approve(number)
+    client = SinceClient(hub)
+    request = client.request
+    results = []
+
+    def metadata(method, path, data=None):
+        if path != "/":
+            return request(method, path, data)
+        results.append(failure)
+        if failure == "offline":
+            raise core.Unavailable("synthetic outage")
+        return {"default_branch": failure}
+
+    monkeypatch.setattr(client, "request", metadata)
+    assert service.poll(cfg, client, run_jobs=False, clock=lambda: 1000) == ["issue-1-event-101"]
+    assert results == [failure]
+    assert [c["base_branch"] for c in claims(cfg)] == ["target"]
+    assert len(network) == 1
+    assert all(core.state(hub.issues[i]) == "approved" for i in (2, 3))
+    assert service.heartbeat(cfg) == 1000
+
+    monkeypatch.setattr(client, "request", request)
+    service.poll(cfg, client, run_jobs=False, clock=lambda: 1400)
+    assert [c["base_branch"] for c in claims(cfg)] == ["target", "trunk", "trunk"]
+    assert hub.calls.count(("GET", "/", None)) == 1
 
 
 def test_pre_fetch_dispatched_claim_retries_without_local_fallback(tmp_path, monkeypatch):

@@ -526,6 +526,19 @@ def test_private_fields_match_loader_and_setup_is_private_export_only():
     assert mapping["kind"] == "private" and mapping["destination"] == mapping["source"]
 
 
+def test_setup_requires_a_feature_branch_when_default_is_not_main(install):
+    files = SimpleNamespace(checkout=install.checkout)
+    install.default = "origin/trunk"
+    install.branch = "trunk"
+    with pytest.raises(setup_cli.Refused, match="feature branch"):
+        setup_cli.feature_branch(files, {})
+    install.branch = "setup-test"
+    assert setup_cli.feature_branch(files, {}) == "setup-test"
+    install.default = ""
+    with pytest.raises(setup_cli.Refused, match="Refresh origin/HEAD"):
+        setup_cli.feature_branch(files, {})
+
+
 def test_switching_to_default_during_version_probe_stops_before_writes(install, monkeypatch, capsys):
     original = setup_cli.task_runner.check_cli
 
