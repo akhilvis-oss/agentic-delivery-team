@@ -1,6 +1,6 @@
 """Parallel polling with disposable Git worktrees, agents and a file-backed fake GitHub."""
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import os
 from pathlib import Path
 import subprocess
@@ -12,7 +12,7 @@ import pytest
 
 from lifecycle import core, parallel, service, supervisor
 from test_lifecycle import ROOT, Hub, configured_service, policy
-from test_lifecycle_delivery import settings, story
+from test_lifecycle_delivery import open_runner_pr, settings, story
 from test_lifecycle_finished import rejected
 from test_lifecycle_supervisor import pipe, repo_list, save_config
 from test_runner import CLI_VERSION, runner, use_fake
@@ -655,3 +655,141 @@ def test_stop_during_fetch_leaves_dispatch_unpublished(tmp_path, monkeypatch):
     assert core.state(hub.issues[1]) == "approved"
     assert claims(cfg)[0]["stage"] == "claimed" and not started(cfg)
     assert not list((Path(cfg["state_dir"]) / "outbox").glob("*.json"))
+
+
+def again(cfg, hub, at, *, worker=None, run_jobs=True):
+    """Poll as a restarted service, with the configuration on disk."""
+    fresh = dict(core.load_config(cfg["config_path"]), config_path=cfg["config_path"])
+    if worker:
+        fresh["_supervisor"] = worker
+    service.poll(fresh, hub.client(), run_jobs=run_jobs, full_list=True, clock=lambda: at)
+    return service.jobs(cfg)[0]
+
+
+@pytest.fixture
+def corrected(tmp_path, monkeypatch):
+    """A failed check queued a correction. Builds run in place of their child process."""
+    cfg, hub, tool, calls = open_runner_pr(tmp_path, monkeypatch)
+    save_config(dict(cfg, max_parallel_stories=2))
+    assert again(cfg, hub, 200)["status"] == "queued" and len(calls) == 2
+    monkeypatch.setattr(tool.integration_api(), "merge_evidence", lambda *args: "pending")
+    spawned = []
+
+    class Child:
+        def __init__(self, command, *, pass_fds, **kwargs):
+            spawned.append(command[4])
+            fds = [os.dup(fd) for fd in pass_fds]
+            with monkeypatch.context() as patch:
+                patch.setattr(parallel.signal, "signal", lambda *args: None)
+                patch.setattr(tool, "execute", self.execute)
+                parallel.build(*command[3:-len(fds)], *map(str, fds))
+            for fd in fds:
+                with suppress(OSError):  # The runner closes its own lock.
+                    os.close(fd)
+
+        def execute(self, *args):
+            spawned.append(args[-1])
+            return execute(*args)
+
+        def poll(self):
+            return 0
+
+    execute = tool.execute
+    monkeypatch.setattr(tool, "execute", lambda *args: pytest.fail("built inside the poll"))
+    monkeypatch.setattr(parallel, "subprocess", SimpleNamespace(Popen=Child, DEVNULL=subprocess.DEVNULL))
+    return cfg, hub, tool, spawned
+
+
+def test_queued_correction_builds_in_its_own_process_and_place(tmp_path, corrected, monkeypatch):
+    cfg, hub, tool, spawned = corrected
+    job, = service.jobs(cfg)
+    monkeypatch.setattr(service, "heavy_story", lambda task: True)
+    with pipe() as (fd, _):
+        worker = supervisor.Worker(fd, tmp_path / "places", 2, "")
+
+        def poll(at):
+            again(cfg, hub, at, worker=worker)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(parallel, "live_jobs", lambda *a, **kw: {"one": 11, "two": 12})
+            poll(300)
+        with core.lock(worker.folder / "heavy-build-0.lock") as held:
+            assert held
+            poll(400)
+        assert not spawned and service.jobs(cfg)[0]["status"] == "queued"
+        build = parallel.build
+
+        def in_place(*args):
+            for name in ("build-0.lock", "heavy-build-0.lock"):
+                with core.lock(worker.folder / name) as free:
+                    assert not free
+            assert len(args) == 6  # Config, job, binding, then two places and the runner lock.
+            build(*args)
+
+        monkeypatch.setattr(parallel, "build", in_place)
+        poll(500)
+    assert spawned == [job["id"], "worker", "reviewer"]
+    after, = service.jobs(cfg)
+    assert after["reviewed_head"] == hub.prs[9]["head"]["sha"] != job["head_commit"]
+    claim, = claims(cfg)
+    assert claim["stage"] == "finished" and core.state(hub.issues[1]) == "pr-open"
+    # The checked review still syncs when only this story's entries are flushed.
+    monkeypatch.setattr(tool.integration_api(), "merge_evidence", lambda *args: "pass")
+    assert again(cfg, hub, 600)["integration"]["reason"] == "owner_merge_required"
+    assert any(r["kind"] == "review" and r["commit"] == after["reviewed_head"] and r["pr"] == 9
+               for r in core.records(cfg, hub.comments_by_issue[1], 1))
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_correction_keeps_its_files_and_does_not_wait_for_itself(corrected, monkeypatch, live):
+    cfg, hub, tool, spawned = corrected
+    job, = service.jobs(cfg)
+    approved(hub, 2)  # No Files line on either story: both need everything.
+    if live:
+        with tool.lock(Path(cfg["state_dir"], "jobs", job["id"], "runner-state", "runner.lock")) as held:
+            assert held
+            again(cfg, hub, 300)
+        assert not spawned
+    else:
+        again(cfg, hub, 300)
+        assert spawned == [job["id"], "worker", "reviewer"]
+    assert service.queue_waiting(cfg) == {2: {"story": 1}} and started(cfg) == [1]
+
+
+def test_open_pr_is_checked_while_builds_hold_every_place(tmp_path, corrected, monkeypatch):
+    cfg, hub, tool, spawned = corrected
+    again(cfg, hub, 300)
+    reads = []
+    monkeypatch.setattr(tool.integration_api(), "merge_evidence", lambda *args: reads.append(1) or "pending")
+    with pipe() as (fd, _), ExitStack() as held:
+        worker = supervisor.Worker(fd, tmp_path / "places", 1, "")
+        assert worker.acquire(held)
+        again(cfg, hub, 400, worker=worker)
+    assert reads and len(spawned) == 3
+
+
+def test_queued_correction_can_be_withdrawn_but_a_live_one_ends_itself(corrected):
+    cfg, hub, tool, spawned = corrected
+    before, = service.jobs(cfg)
+    hub.event(1, "draft")
+    with tool.lock(Path(cfg["state_dir"], "jobs", before["id"], "runner-state", "runner.lock")) as held:
+        assert held
+        assert again(cfg, hub, 300) == before
+    stopped = again(cfg, hub, 400)
+    assert stopped["status"] == "needs_owner" and stopped["owner_withdrew"] and stopped["continuation"]
+    assert not spawned and core.state(hub.issues[1]) == "draft"
+
+
+def test_reopened_queued_story_builds_in_its_own_process(corrected):
+    cfg, hub, tool, spawned = corrected
+    approved(hub, 2, "two")
+    close(hub, 1)
+    hub.prs[9]["state"] = "closed"
+    again(cfg, hub, 300, run_jobs=False)
+    close(hub, 2)
+    again(cfg, hub, 400)
+    assert not spawned
+    hub.issues[2].update(state="open", closed_at=None)
+    hub.prs.pop(9)
+    again(cfg, hub, 500)
+    assert spawned and spawned[0].startswith("issue-2-")

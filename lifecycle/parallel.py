@@ -64,6 +64,10 @@ class Builds:
         self.children = [(p, job) for p, job in self.children if p.poll() is None]
         self.live = live_jobs(self.root)
 
+    def ready(self, task, now):
+        return len(self.live) < self.limit and not (
+            task and task["status"] == "waiting_system" and task["retry"]["not_before"] > now)
+
     def version(self, job):
         # Runner saves atomically replace the task, including on system retries.
         task = self.root / "jobs" / job / "runner-state" / "tasks" / (job + ".json")

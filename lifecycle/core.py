@@ -1021,6 +1021,13 @@ def notice_body(cfg, client, entry):
             message += f"\nhttps://github.com/{cfg['repository']}/pull/{record['pr']}"
             if context.get("smoke_reporting"):
                 message += "\n" + smoke_notice(client, cfg, context.get("reviewed_head", ""))
+        failure = context.get("check_failure")
+        if failure and re.fullmatch(
+            re.escape("https://github.com/" + cfg["repository"])
+            + r"/(?:pull/[1-9]\d*/checks\?check_run_id=|actions/runs/)[1-9]\d*", failure["link"],
+        ):
+            name = public_quote(cfg, " ".join(failure["name"].split()), 200).replace("`", "'")
+            message += f"\nRequired check: `{name}`\n{failure['link']}"
         message += "\nReviewed head: " + context.get("reviewed_head", "unavailable")
         extra += message + "\n\n"
     # Budget only supplemental prose. Never truncate the record's data block.
@@ -1046,12 +1053,33 @@ def restoration_record(item):
             and item.get("reason") == "invalid_status_change")
 
 
+def runner_dispatch(cfg, record):
+    if (record["kind"] == "transition" and record["to"] == "dispatched"
+            and record["actor"] == cfg["actors"]["runner"]):
+        return record["job"], record["issue"], record["event"]
+
+
+def correction_review(cfg, record):
+    # Exact-head evidence on an already open PR grants no label authority.
+    return (
+        record.get("actor") == cfg["actors"]["runner"]
+        and record["from"] == record["to"] == "pr-open"
+        and record["kind"] == "review" and record["outcome"] == "ready_for_integration"
+        and record["pr"] is not None and record["commit"] is not None
+        and record["event"] is not None and record["round"] > 1
+        and record["gate"] == "pass" and record["reason"] is None
+        and isinstance(record["severities"], dict)
+        and not any(record["severities"].get(level) for level in cfg["pushback"]["blocking"])
+    )
+
+
 def parsed_records(cfg, comments, expected_issue, *, include_restorations=False):
     trusted = {
         identity
         for identity in cfg["identity_roles"]
         if any(has_role(cfg, identity, r) for r in ("runner", "product", "workflow"))
     }
+    dispatches, corrections = set(), []
     for comment in comments:
         actor = comment.get("user", {}).get("login")
         body = comment.get("body", "")
@@ -1136,7 +1164,11 @@ def parsed_records(cfg, comments, expected_issue, *, include_restorations=False)
                 and has_role(cfg, actor, "product")
                 and item["from"] == item["to"]
             )
-            if not special and not permitted(cfg, item["from"], item["to"], actor):
+            correction = item["kind"] == "review" and item["from"] == item["to"] == "pr-open"
+            if correction:
+                if not correction_review(cfg, item):
+                    continue
+            elif not special and not permitted(cfg, item["from"], item["to"], actor):
                 continue
             if item["kind"] == "guard" and (
                 item["from"] != item["to"] or item["reason"] not in {
@@ -1144,9 +1176,17 @@ def parsed_records(cfg, comments, expected_issue, *, include_restorations=False)
             ):
                 continue
             stamp(item["timestamp"])
-            yield item, comment
+            if dispatch := runner_dispatch(cfg, item):
+                dispatches.add(dispatch)
+            if correction:
+                corrections.append((item, comment))
+            else:
+                yield item, comment
         except (KeyError, TypeError, ValueError):
             continue
+    for item, comment in corrections:
+        if (item["job"], item["issue"], item["event"]) in dispatches:
+            yield item, comment
 
 
 def metadata_time(value):
@@ -1290,9 +1330,9 @@ def observed_prs(cfg, client, issue, evidence, numbers, *, pr_client=None):
     if not numbers or not any(item["to"] == "dispatched" and has_role(cfg, item["actor"], "runner")
                               for item in evidence):
         return
-    heads = {item["commit"] for item in evidence if item["kind"] == "review"
-             and item["outcome"] == "ready_for_integration"}
-    if not heads:
+    reviewed = [item for item in evidence if item["kind"] == "review"
+                and item["outcome"] == "ready_for_integration"]
+    if not reviewed:
         return
     reader = client if client.role == "workflow" else (
         pr_client if pr_client is not None else pull_request_client(cfg, client))
@@ -1302,7 +1342,8 @@ def observed_prs(cfg, client, issue, evidence, numbers, *, pr_client=None):
                 or type(pr.get("merged")) is not bool or pr["merged"] and pr["state"] != "closed"
                 or pr.get("base", {}).get("ref") != cfg.get("base_branch", "main")
                 or (pr.get("head", {}).get("repo") or {}).get("full_name") != cfg["repository"]
-                or pr.get("head", {}).get("sha") not in heads
+                or not any(item.get("pr") in {None, number}
+                           and item["commit"] == pr.get("head", {}).get("sha") for item in reviewed)
                 or pr.get("user", {}).get("login") not in cfg["actors"].values()
                 or issue not in {int(n) for n in re.findall(r"\bCloses\s+#([1-9]\d*)\b", pr.get("body") or "", re.I)}):
             continue
@@ -1477,6 +1518,10 @@ class GitHub:
         if method != "GET":
             if not self.write_allowed(method, path):
                 raise ValueError("Only repository issue/label writes are permitted")
+            if method == "PATCH" and path.startswith("/pulls/") and (
+                not isinstance(data, dict) or set(data) != {"body"} or not isinstance(data["body"], str)
+            ):
+                raise ValueError("Only PR evidence updates are permitted")
             self.ensure_actor()
         suffix = "" if method == "GET" and path == "/" else path
         url = "https://api.github.com/repos/" + self.cfg["repository"] + suffix
@@ -1682,6 +1727,7 @@ def owner_merge_verified(cfg, issue, evidence, pr):
         and issue in {int(n) for n in re.findall(
             r"\bCloses\s+#([1-9]\d*)\b", pr.get("body") or "", re.I)}
         and any(r["kind"] == "review" and r["outcome"] == "ready_for_integration"
+                and r.get("pr") in {None, pr["number"]}
                 and r["commit"] == pr["head"]["sha"] for r in evidence)
     )
 
@@ -1743,7 +1789,7 @@ def reject_transition(cfg, client, path, entry):
     raise TransitionRejected(message)
 
 
-def flush(cfg, client, *, pr_client=None, issue_number=None):
+def flush(cfg, client, *, pr_client=None, issue_number=None, checked_review=None):
     bind_state(cfg)
     folder = private(Path(cfg["state_dir"]) / "outbox")
     options = {"wait": True} if cfg.get("max_parallel_stories", 1) > 1 else {}
@@ -1762,6 +1808,9 @@ def flush(cfg, client, *, pr_client=None, issue_number=None):
                 continue
             record = entry["record"]
             if issue_number is not None and record["issue"] != issue_number:
+                continue
+            # A saved outbox entry cannot attest to the current check results.
+            if correction_review(cfg, record) and path != checked_review:
                 continue
             if record["issue"] in blocked_issues:
                 continue
@@ -1929,7 +1978,10 @@ def flush(cfg, client, *, pr_client=None, issue_number=None):
                         and record["to"]
                         == canonical_state(cfg, client.events(record["issue"]))[0]
                     )
-                    if not (restoring or attesting or assumption or finishing) and not permitted(
+                    if not (restoring or attesting or assumption or finishing
+                            or correction_review(cfg, record) and any(
+                                runner_dispatch(cfg, r) == (record["job"], record["issue"], record["event"])
+                                for r in remote)) and not permitted(
                         cfg, record["from"], record["to"], record["actor"]
                     ):
                         reject_transition(cfg, client, path, entry)
@@ -2090,10 +2142,10 @@ def job_records(cfg, job):
     }
     target = mapping[status]
     integration = job.get("integration", {})
+    correction = integration.get("test_correction")
+    if correction and status in {"queued", "running_worker", "running_reviewer", "changes_requested"}:
+        return []
     if status == "ready_for_integration" and integration.get("pr"):
-        # PR-open/merged transitions belong to the trusted workflow identity.
-        # The exact-head review was synced before publication. Polling delivery
-        # must not try to move that workflow-owned state back to in-review.
         return []
     committed = [c for c in job.get("runner_commits", []) if c["state"] == "committed"]
     head = job.get("head_commit")
@@ -2103,27 +2155,20 @@ def job_records(cfg, job):
              or committed and committed[-1]["round"] == job["round"])
     ):
         target = "committed"
-    review = job.get("review", {})
+    # Agent prose from a check correction can quote private check output.
+    review = {} if correction or integration.get("check_failure") else job.get("review", {})
+    worker = {} if correction else job.get("worker", {})
     counts = {
         p: sum(f["severity"] == p for f in review.get("findings", []))
         for p in ("P0", "P1", "P2")
     }
-    outcome = (
-        review.get("status")
-        if status
-        in {
-            "ready_for_integration",
-            "changes_requested",
-            "needs_owner",
-            "needs_primary_review",
-        }
-        else None
-    )
+    outcome = review.get("status") if status in {
+        "ready_for_integration", "changes_requested", "needs_owner", "needs_primary_review",
+    } else None
     reason = integration.get("reason")
     if reason not in STOP_REASONS:
         reason = None
     if target in {"blocked", "needs-owner", "needs-primary"} and reason is None:
-        worker = job.get("worker", {})
         blocked = job.get("blocked_reason", {})
         if worker.get("status") == "blocked":
             category = "worker_" + str(worker.get("blocked_check"))
@@ -2147,7 +2192,6 @@ def job_records(cfg, job):
     failures = None
     details = None
     if target in {"blocked", "needs-owner", "needs-primary"}:
-        worker = job.get("worker", {})
         supplied = worker.get("owner_question")
         if supplied is not None:
             if isinstance(supplied, str):
@@ -2170,7 +2214,7 @@ def job_records(cfg, job):
                                   + ("\n" + details["summary"] if details.get("summary") else ""))
         if review.get("findings"):
             details["findings"] = review["findings"]
-        if job.get("commit_refusals"):
+        if job.get("commit_refusals") and not correction:
             details["refusal"] = job["commit_refusals"][-1]
             reason = "commit_refused"
         failures = safe_failures(worker.get("failed_tests"))
@@ -2179,7 +2223,7 @@ def job_records(cfg, job):
         count = sum(r.get("reported_counts", {}).get("failed", 0)
                     for r in failed if isinstance(r.get("reported_counts"), dict))
         # A blocked worker stops before verification, so the last run may be from a prior round.
-        if count and failures is None:
+        if count and failures is None and not correction:
             names = [n for r in failed for n in (r.get("failed_tests") or {}).get("names", [])]
             failures = safe_failures({"count": count, "names": names})
     return [
@@ -2205,7 +2249,7 @@ def job_records(cfg, job):
     ]
 
 
-def sync_job(config_path, job, client=None, *, pr_client=None):
+def sync_job(config_path, job, client=None, checked_head=None, *, pr_client=None):
     cfg = load_config(config_path)
     client = client or GitHub(cfg)
     binding = job["assignment"].get("lifecycle")
@@ -2219,13 +2263,26 @@ def sync_job(config_path, job, client=None, *, pr_client=None):
         local = ([] if job["status"] in {"queued", "running_worker", "running_readiness",
                                         "running_reviewer", "changes_requested", "ready_for_integration"}
                  else [job_withdrawal_record(cfg, job)])
+    checked_review = None
+    if checked_head and not job.get("owner_withdrew"):
+        delivery = job["integration"]
+        if (delivery["stage"] not in {"checking", "auto_merge_enabled", "direct_merge_recheck"}
+                or checked_head != job["reviewed_head"] or checked_head != job["head_commit"]
+                or checked_head == delivery["test_correction"]["source"]["head"]):
+            raise IntegrityError("Invalid correction review")
+        record = public_record(cfg, binding["issue"], job["id"], job["round"], "pr-open",
+                               commit=checked_head, event=binding["event"], kind="review",
+                               outcome="ready_for_integration", pr=delivery["pr"], gate="pass")
+        record.update({"from": "pr-open", "actor": cfg["actors"]["runner"]})
+        checked_review = queue(cfg, record)
     for record in local:
         context = {}
         if record.get("reason") == "prerequisite_failed":
             cause = prerequisite_cause(job.get("blocked_reason", {}).get("reason"))
             if cause:
                 context["prerequisite_cause"] = cause
-        if record["kind"] == "review" and job.get("review", {}).get("findings"):
+        if (record["kind"] == "review" and not job.get("integration", {}).get("test_correction")
+                and job.get("review", {}).get("findings")):
             context["findings"] = job["review"]["findings"]
         if record.get("reason") == "owner_withdrew":
             context["withdrawal_auto_merge_uncertain"] = bool(
@@ -2233,16 +2290,15 @@ def sync_job(config_path, job, client=None, *, pr_client=None):
                 or job.get("integration", {}).get("reason") == "auto_merge_disable_uncertain")
         elif job.get("integration", {}).get("reason"):
             context.update(delivery=True, reviewed_head=job.get("reviewed_head", "unavailable"),
-                           smoke_reporting=job["integration"].get("smoke_reporting", False))
+                           smoke_reporting=job["integration"].get("smoke_reporting", False),
+                           check_failure=job["integration"].get("check_failure"))
         queue(cfg, record, notice_context=context)
     try:
-        if binding and cfg.get("max_parallel_stories", 1) > 1:
-            flush(cfg, client, pr_client=pr_client, issue_number=binding["issue"])
-        else:
-            flush(cfg, client, pr_client=pr_client)
+        only = binding["issue"] if binding and cfg.get("max_parallel_stories", 1) > 1 else None
+        flush(cfg, client, pr_client=pr_client, issue_number=only, checked_review=checked_review)
         if not job.get("owner_withdrew") and any(
             f["severity"] in cfg["pushback"]["minor"]
-            for r in job.get("review_history", [])
+            for r in publishable_reviews(job)
             for f in r["result"]["findings"]
         ):
             followups(cfg, job, GitHub(cfg, "product"))
@@ -2254,10 +2310,13 @@ def sync_job(config_path, job, client=None, *, pr_client=None):
     ]
     job["lifecycle_unsynced"] = any(
         x["record"]["job"] == job["id"] and x["status"] not in {"synced", "superseded"}
+        and not correction_review(cfg, x["record"])
         for x in pending
     ) or any(
         x["job"] == job["id"] and x["status"] != "posted" for x in pending_followups
     )
+    if checked_head and (not checked_review or read(checked_review)["status"] != "synced"):
+        job["lifecycle_unsynced"] = True
 
 
 def reconcile(cfg, jobs, client):
@@ -2903,7 +2962,7 @@ def _guard_issue_once(cfg, client, number, rejected_approval, *, recheck):
     return True
 
 
-def trusted_gate(cfg, client, pr, *, strict_snapshot=False):
+def trusted_gate(cfg, client, pr, *, strict_snapshot=False, failure=None):
     """Unknown/partial/stale/name-colliding checks are never a passing gate."""
     try:
         # GitHub attaches the trusted check to the PR head even though the
@@ -2920,7 +2979,7 @@ def trusted_gate(cfg, client, pr, *, strict_snapshot=False):
             if type(total) is not int or result["total_count"] != total:
                 return "unavailable"
             for check in result["check_runs"]:
-                if check["id"] in ids:
+                if type(check["id"]) is not int or check["id"] < 1 or check["id"] in ids:
                     return "unavailable"
                 ids.add(check["id"])
                 runs.append(check)
@@ -2974,6 +3033,8 @@ def trusted_gate(cfg, client, pr, *, strict_snapshot=False):
         if not candidates:
             return "unavailable"
         latest = max(candidates, key=lambda c: c["id"])
+        if failure is not None and latest["status"] == "completed" and latest["conclusion"] != "success":
+            failure["id"] = latest["id"]
         return (
             "pending"
             if latest["status"] != "completed"
@@ -2990,6 +3051,16 @@ def pr_event(cfg, client, event):
     number = incoming["number"]
     pr = client.request("GET", f"/pulls/{number}")
     if pr["head"]["sha"] != incoming["head"]["sha"] or pr["body"] != incoming["body"]:
+        # The runner edits the description before pushing the tested head.
+        if (event["action"] == "edited" and core_body_changed(event)
+                and pr["number"] == number and pr["state"] == "open" and not pr["merged"]
+                and pr["user"]["login"] == cfg["actors"]["runner"]
+                and event.get("sender", {}).get("login") == cfg["actors"]["runner"]
+                and pr["head"]["repo"]["full_name"] == cfg["repository"]
+                and pr["base"]["ref"] == cfg.get("base_branch", "main")
+                and pr["body"] == incoming["body"]
+                and f'Tested head: {pr["head"]["sha"]}' in (pr["body"] or "").splitlines()):
+            return
         raise Unavailable("PR changed during lifecycle event")
     issues = sorted(
         {
@@ -3025,15 +3096,14 @@ def pr_event(cfg, client, event):
         raise Unavailable("Foreign PR cannot drive lifecycle state")
     if pr.get("user", {}).get("login") not in set(cfg["actors"].values()):
         raise Unavailable("Untrusted PR actor")
-    for evidence in managed.values():
-        reviewed = [
-            r
-            for r in evidence
-            if r["kind"] == "review"
-            and r["outcome"] == "ready_for_integration"
-            and r["commit"] == pr["head"]["sha"]
-        ]
-        if not reviewed:
+    for issue, evidence in managed.items():
+        if not any(r["kind"] == "review" and r["outcome"] == "ready_for_integration"
+                   and r.get("pr") in {None, number} and r["commit"] == pr["head"]["sha"]
+                   for r in evidence):
+            if (event["action"] == "synchronize" and pr["state"] == "open" and not pr["merged"]
+                    and pr["user"]["login"] == cfg["actors"]["runner"]
+                    and state(client.issue(issue)) == "pr-open"):
+                return
             raise Unavailable("PR head has no trusted successful task review")
     # Validate every managed target before creating any transition intents.
     # Unmanaged links never enter the outbox or trigger a flush of older work.
@@ -3188,12 +3258,18 @@ def main(argv=None):
     return 0
 
 
+def publishable_reviews(job):
+    correction = job.get("integration", {}).get("test_correction")
+    return [review for review in job.get("review_history", [])
+            if not correction or review["round"] < correction["round"]]
+
+
 def followups(cfg, job, client):
     binding = job["assignment"].get("lifecycle")
     if not binding:
         return
     folder = private(Path(cfg["state_dir"]) / "followups")
-    for review in job.get("review_history", []):
+    for review in publishable_reviews(job):
         for index, finding in enumerate(review["result"]["findings"]):
             if finding["severity"] not in cfg["pushback"]["minor"]:
                 continue
@@ -3256,6 +3332,9 @@ def followups(cfg, job, client):
             save(path, record)
 
 
+ACTIVE_STATES = {"dispatched", "in-progress", "committed", "in-review", "changes-requested"}
+
+
 def admit_phase(config_path, job):
     """Existing admitted jobs can work offline; observed revocations stop new phases."""
     cfg = load_config(config_path)
@@ -3264,23 +3343,15 @@ def admit_phase(config_path, job):
         client = GitHub(cfg)
         issue = client.issue(binding["issue"])
         current = state(issue)
-        published = job.get("integration", {}).get("pr") and job["integration"].get("stage") in {
+        delivery = job.get("integration", {})
+        pr = delivery.get("pr")
+        correction = delivery.get("test_correction")
+        published = pr and (job.get("status") == "ready_for_integration" and delivery.get("stage") in {
             "created", "checking", "auto_merge_enabled", "direct_merge_recheck",
-        }
-        if (
-            not can_start(issue)
-            or (issue.get("body") or "") != job["assignment"]["task_text"]
-            or current
-            not in ({
-                "dispatched",
-                "in-progress",
-                "committed",
-                "in-review",
-                "changes-requested",
-            } | ({"pr-open"} if published else set()))
-        ):
+        } or correction and delivery.get("stage") in {"new", "receipted", "correction_edited"})
+        if (not can_start(issue) or (issue.get("body") or "") != job["assignment"]["task_text"]
+                or not (published and current == "pr-open" or not correction and current in ACTIVE_STATES)):
             raise IntegrityError("Admission changed; owner reconciliation required")
-        pr = job.get("integration", {}).get("pr")
         try:
             evidence = decision_records(cfg, client, issue, pr_numbers=(pr,) if pr else (),
                                         pr_client=pull_request_client(cfg))
@@ -3295,7 +3366,9 @@ def admit_phase(config_path, job):
         if not can_start(issue, evidence):
             raise IntegrityError("Admission changed; owner reconciliation required")
         dispatches = [r for r in evidence if r["to"] == "dispatched"]
-        if not dispatches or dispatches[-1]["job"] != job["id"]:
+        if (not dispatches or dispatches[-1]["job"] != job["id"]
+                or correction and runner_dispatch(cfg, dispatches[-1]) != (
+                    job["id"], binding["issue"], binding["event"])):
             raise IntegrityError("Dispatch ownership changed")
         return True
     except Unavailable:
