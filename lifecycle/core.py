@@ -2436,8 +2436,42 @@ def _attest_approval(cfg, client, event):
                          if e.get("event") == "labeled"
                          and e.get("label", {}).get("name") == "status:approved"
                          and matches(e.get("created_at"))]
-    if latest is not None and not matches(latest.get("created_at")):
-        ignore_snapshot()
+    skewed = latest is not None and not matches(latest.get("created_at"))
+    if skewed:
+        latest_time = instant(latest.get("created_at"))
+        allowance = dt.timedelta(seconds=2)
+        if (
+            not owner
+            or event.get("action") != "labeled"
+            or event.get("label", {}).get("name") != "status:approved"
+            or canonical != "approved"
+            or snapshot_time is None
+            or latest_time is None
+            or not dt.timedelta(0) < latest_time - snapshot_time <= allowance
+            or not isinstance(issue.get("body"), str)
+            or issue["body"] != live.get("body")
+        ):
+            ignore_snapshot()
+
+        # A delayed webhook can postdate its own label. Its snapshot must be
+        # newer than every prior status addition and removal of status:approved.
+        for item in events:
+            action = item.get("event")
+            if item is latest or action not in ("labeled", "unlabeled"):
+                continue
+            name = item.get("label", {}).get("name", "")
+            if not name.startswith("status:"):
+                continue
+            # Removing another status during a label swap cannot start or end an approval.
+            if action == "unlabeled" and name != "status:approved":
+                continue
+            when = instant(item.get("created_at"))
+            if int(item["id"]) < int(latest["id"]) and (when is None or when >= snapshot_time):
+                ignore_snapshot()
+            # Another approval within two seconds in either direction is ambiguous.
+            if (action == "labeled" and name == "status:approved"
+                    and when is not None and abs(when - snapshot_time) <= allowance):
+                ignore_snapshot()
     # IDs identify cycles, but the webhook has no label-event ID. When multiple
     # cycles share a timestamp, its body must also agree with the live snapshot;
     # otherwise an old webhook could attest a newer event with obsolete scope.
@@ -2473,10 +2507,12 @@ def _attest_approval(cfg, client, event):
         if e.get("event") == "labeled"
         and e.get("label", {}).get("name") == "status:approved"
         and e.get("actor", {}).get("login") == cfg["actors"]["owner"]
-        and matches(e.get("created_at"))
+        and (e is latest if skewed else matches(e.get("created_at")))
         and int(e["id"]) > boundary
     ]
     if len(candidates) != 1 or latest != candidates[0] or canonical != "approved":
+        if skewed:
+            ignore_snapshot()
         reject_labels("Approval event snapshot is unavailable or ambiguous; re-approve")
     if (issue.get("user") or {}).get("login") not in {cfg["actors"]["owner"], cfg["actors"]["product"]}:
         reject_labels(STOP_REASONS["story_author_untrusted"], "story_author_untrusted")
