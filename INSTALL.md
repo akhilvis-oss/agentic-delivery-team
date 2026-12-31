@@ -131,7 +131,7 @@ code from the adopter checkout to install or check the kit.
    a feature, complete its setup and check it again. Keep private fields out of the
    public lifecycle policy: remove `state_dir`, `repository_root`, `worktree_root`,
    `runner_config`, `primary_runner_config`, `token_env`, `product_token_env`,
-   `app_auth`, `upgrade` and `system_retry_minutes`
+   `app_auth`, `upgrade`, `system_retry_minutes` and `max_parallel_stories`
    from that file. Keep App IDs, key references, private paths and credentials in private
    configuration.
 

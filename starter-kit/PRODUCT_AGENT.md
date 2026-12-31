@@ -42,6 +42,7 @@ Coding agents build in hours what used to take weeks, so plan for that pace. The
 - Size a story as **one outcome a reviewer can verify end to end**, not by hours. With coding agents that is usually bigger than a traditional ticket.
 - Write 3 to 6 required acceptance criteria. Give each one outcome in a sentence or two that the builder can check in its own environment. Split a story when it needs more, when part of it changes control-critical files (the gate, workflows, agent rules), or when it depends on work that isn't done yet.
 - Put the method, exact wording and internal names in **Builder notes**. File lists are guidance unless the pool uses them to keep stories apart.
+- For parallel lifecycle builds, add one line in Context before approval, for example `**Files:** src/parser.py, tests/parser/`. List all expected files and folders as comma-separated repository-relative paths. A folder includes everything under it. Omit the line if unsure. Missing lists and wildcards make the story run alone.
 - Put optional outcomes in **Nice to have**. They never stop a build or a review. The builder reports what was left out. Give both sections the same heading level as Acceptance criteria.
 
 **Every story includes**

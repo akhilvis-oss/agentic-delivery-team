@@ -37,6 +37,7 @@ class Entry:
     poll_seconds: int
     heavy_limit: int = 1
     critical_ttls: dict[str, int] | None = None
+    parallel: bool = False
 
     @property
     def binding(self):
@@ -63,7 +64,8 @@ def describe(name, config, cfg, digest):
             tokens.add(key)
     if not all(isinstance(token, str) and token for token in tokens):
         raise ValueError("Invalid token variable")
-    return Entry(name, config, repository, roots, tokens, cfg["poll_seconds"])
+    return Entry(name, config, repository, roots, tokens, cfg["poll_seconds"],
+                 parallel=cfg.get("max_parallel_stories", 1) > 1)
 
 
 def read_entry(name, config, cfg=None):
@@ -172,19 +174,20 @@ class Worker:
                 continue
         return False
 
-    def acquire(self, stack, *, heavy=False, ordinary_clock=None, on_build_wait=None):
+    def acquire(self, stack, *, heavy=False, ordinary_clock=None, on_build_wait=None, pass_fds=None):
         if ordinary_clock is not None and self.critical_waiting(ordinary_clock()):
             return False
         # Retain locks in the claim's stack only after admitting the story.
+        options = {"pass_fds": pass_fds} if pass_fds is not None else {}
         try:
             with ExitStack() as held:
                 if heavy and not any(
-                    held.enter_context(core.lock(self.folder / f"heavy-build-{number}.lock"))
+                    held.enter_context(core.lock(self.folder / f"heavy-build-{number}.lock", **options))
                     for number in range(self.heavy_limit)
                 ):
                     return False
                 for number in range(self.limit):
-                    if held.enter_context(core.lock(self.folder / f"build-{number}.lock")):
+                    if held.enter_context(core.lock(self.folder / f"build-{number}.lock", **options)):
                         if self.stopped():
                             return False
                         # A marker published before the place was taken is visible here.
@@ -223,6 +226,7 @@ def start(entry, tokens, fd, folder, limit):
 def serve(entries, folder, limit):
     tokens = DEFAULT_TOKENS.union(*(entry.tokens for entry in entries))
     workers, retry = {}, {}
+    parallel_started = False
     reader, writer = os.pipe()
     stopping = False
 
@@ -249,6 +253,7 @@ def serve(entries, folder, limit):
                     try:
                         if not service.serving(entry.roots[0]):
                             workers[name] = start(entry, tokens, reader, folder, limit)
+                            parallel_started |= entry.parallel
                         continue
                     except OSError:
                         pass
@@ -262,6 +267,12 @@ def serve(entries, folder, limit):
         os.close(reader)
         for process in workers.values():
             process.wait()
+        if parallel_started:
+            # A worker can die before its replacement starts. Its builds
+            # still own their places, even with no worker left to join them.
+            for number in range(limit):
+                with core.lock(folder / f"build-{number}.lock", wait=True):
+                    pass
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
 

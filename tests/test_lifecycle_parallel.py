@@ -1,0 +1,469 @@
+"""Parallel polling with disposable Git worktrees, agents and a file-backed fake GitHub."""
+
+from contextlib import contextmanager, ExitStack
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from lifecycle import core, parallel, service, supervisor
+from test_lifecycle import ROOT, Hub, configured_service, policy
+from test_lifecycle_delivery import settings, story
+from test_lifecycle_finished import rejected
+from test_lifecycle_supervisor import pipe, repo_list, save_config
+from test_runner import CLI_VERSION, runner, use_fake
+from test_story_queue import add, claims, close, priority, started
+
+
+@pytest.mark.parametrize("value", [True, 0, 33, 2.5, "2", None])
+def test_parallel_limit_is_a_private_bounded_integer(tmp_path, value):
+    cfg = policy(tmp_path)
+    path = cfg["config_path"]
+    assert core.load_config(path)["max_parallel_stories"] == 1
+    for limit in (1, 32):
+        save_config(dict(cfg, max_parallel_stories=limit))
+        assert core.load_config(path)["max_parallel_stories"] == limit
+        with pytest.raises(ValueError, match="Private settings"):
+            core.load_config(path, local=False)
+    save_config(dict(cfg, max_parallel_stories=value))
+    with pytest.raises(ValueError, match="max_parallel_stories"):
+        core.load_config(path)
+
+
+@pytest.mark.parametrize("first,second,conflict", [
+    ("src/one", "src/two", False), ("src/", "src2/one", False),
+    ("src", "src/two", True), ("src/one", "src/one/more", True),
+    ("src//./one", "./Src/one/", True), ("a, `b/c`", "b/", True),
+    ("café", "cafe\u0301", True), ("a/../b", "b", True), (r"a\b", "a/b", True),
+    ("a/*.py", "b", True), ("a?", "b", True), ("a[bc]", "d", True),
+    ("", "b", True), ("/abs", "b", True), ("a,", "b", True),
+    ("a\n**Files:** c", "b", True),
+])
+def test_overlap_is_symmetric_and_conservative(first, second, conflict):
+    a, b = "**Files:** " + first, "**Files:** " + second + "\r\n"
+    assert parallel.overlap(a, b) is parallel.overlap(b, a) is conflict
+
+
+def approved(hub, number, files=None, *, heavy=False):
+    task = "## Story\nSynthetic change."
+    if files:
+        task += "\n**Files:** " + files
+    if heavy:
+        task += "\n**Load:** heavy"
+    add(hub, number, task + "\n\n## Acceptance criteria\n- AC-1: Deliver the change.")
+
+
+def test_explicit_one_keeps_inline_execution_and_open_pr_exclusion(tmp_path, monkeypatch):
+    cfg, hub, _, calls, _ = story(tmp_path, monkeypatch, enabled=True)
+    cfg["max_parallel_stories"] = 1
+    approved(hub, 1, "first")
+    approved(hub, 2, "second")
+    service.poll(cfg, hub.client(), full_list=True)
+    assert [role for _, role in calls] == ["worker", "reviewer"]
+    assert hub.prs[9]["state"] == "open" and service.queue_waiting(cfg) == {2: {"story": 1}}
+
+
+@pytest.mark.parametrize("phase", ["running_worker", "running_reviewer"])
+def test_recover_only_after_runner_lock_is_free(tmp_path, monkeypatch, phase):
+    cfg, hub, tool = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+    path = next((Path(cfg["state_dir"]) / "jobs").glob("*/runner-state/tasks/*.json"))
+    core.save(path, dict(core.read(path), status=phase))
+    monkeypatch.setattr(tool, "execute", lambda *a: pytest.fail("replayed a phase"))
+    with tool.lock(path.parents[1] / "runner.lock") as acquired:
+        assert acquired
+        service.poll(cfg, hub.client(), full_list=True)
+        assert core.read(path)["status"] == phase and claims(cfg)[0]["stage"] == "enqueued"
+    service.poll(cfg, hub.client(), full_list=True)
+    assert core.read(path)["status"] == "interrupted"
+    assert claims(cfg)[0]["error"] == "interrupted_requires_reconciliation"
+
+
+def test_overlapping_or_missing_scope_waits_for_open_pr_then_starts(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    approved(hub, 1, "src/")
+    approved(hub, 2, "src/change")
+    approved(hub, 3)
+    approved(hub, 4, "docs")
+    approved(hub, 5, "tests")
+
+    def poll():
+        service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+
+    poll()
+    assert sorted(started(cfg)) == [1, 4]
+    assert service.queue_waiting(cfg) == {n: {"story": 1} for n in (2, 3, 5)}
+    assert "#2: waiting for the story in progress, #1" in service.status(cfg)
+    assert all(core.state(hub.issues[n]) == "approved" for n in (2, 3, 5))
+    path = next((Path(cfg["state_dir"]) / "jobs").glob("issue-1-*/runner-state/tasks/*.json"))
+    core.save(path, dict(core.read(path), status="ready_for_integration", integration={"pr": 99}))
+    hub.prs[99] = dict(number=99, state="open", merged=False)
+    hub.issues[1]["body"] = "**Files:** changed-after-approval"
+    poll()
+    assert sorted(started(cfg)) == [1, 4, 5]
+    assert service.queue_waiting(cfg) == {2: {"story": 1}, 3: {"story": 1}}
+    hub.prs[99]["state"] = "closed"
+    close(hub, 4)
+    close(hub, 5)
+    poll()
+    assert 2 in started(cfg) and service.queue_waiting(cfg) == {3: {"story": 2}}
+    close(hub, 2)
+    poll()
+    assert 3 in started(cfg) and not service.queue_waiting(cfg)
+
+
+def test_critical_marker_survives_a_sibling_start_and_recovery_ignores_it(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 3
+    for n in (1, 2, 3):
+        approved(hub, n, str(n))
+        if n != 3:
+            priority(hub, n, "owner")
+    with pipe() as (fd, _), ExitStack() as held:
+        worker = cfg["_supervisor"] = supervisor.Worker(
+            fd, tmp_path / "places", 1, "here", critical_ttls={"here": 180, "there": 180})
+        marker = worker.critical_marker("here")
+        assert worker.acquire(held)
+        service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+        assert core.read(marker) == 280
+        held.close()
+        mark = worker.set_critical_wait
+        changes = []
+
+        def record(now=None):
+            changes.append(now)
+            mark(now)
+
+        monkeypatch.setattr(worker, "set_critical_wait", record)
+        # The first gets the place. Take it elsewhere before the next claim.
+        enqueue = runner.enqueue
+
+        def take_next(*args, **kwargs):
+            result = enqueue(*args, **kwargs)
+            assert marker.exists()
+            return result
+
+        monkeypatch.setattr(runner, "enqueue", take_next)
+        acquire = worker.acquire
+
+        def occupy(stack, **kwargs):
+            if started(cfg) and not changes:
+                assert acquire(held)
+            return acquire(stack, **kwargs)
+
+        monkeypatch.setattr(worker, "acquire", occupy)
+        service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 200)
+        assert started(cfg) == [1] and changes == [200] and core.read(marker) == 380
+        held.close()
+        hub.event(2, "draft")
+        hub.event(3, "draft")
+        monkeypatch.setattr(worker, "critical_waiting", lambda _: pytest.fail("checked a marker"))
+        assert service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 300)
+        assert not marker.exists()
+
+
+@contextmanager
+def remote(folder):
+    """One synthetic API request at a time, shared even across service restarts."""
+    with core.lock(folder / "fake.lock", wait=True):
+        hub = Hub(core.load_config(folder / "lifecycle.json"))
+        path = folder / "fake.json"
+        fields = ("issues", "events_by_issue", "comments_by_issue", "prs")
+        if path.exists():
+            data = core.read(path)
+            hub.counter = data["counter"]
+            for name in fields:
+                setattr(hub, name, dict(data[name]))
+            for attempt in data["attempts"]:
+                hub.bound_workflow(identity=attempt)
+        yield hub
+        core.save(path, dict(counter=hub.counter, attempts=[r[0] for r in hub.workflow_attempts],
+                             **{name: list(getattr(hub, name).items()) for name in fields}))
+
+
+class LocalClient:
+    def __init__(self, folder, role="runner"):
+        self.folder, self.role = folder, role
+
+    def __getattr__(self, method):
+        if method not in {"issue", "comments", "events", "pages", "set_state", "notify"}:
+            raise AttributeError(method)
+
+        def call(*args):
+            with remote(self.folder) as hub:
+                return getattr(hub.client(self.role), method)(*args)
+        return call
+
+    def push(self, tool, config, head):
+        self.head = head
+
+    def request(self, method, path, data=None):
+        with remote(self.folder) as hub:
+            if method == "POST" and path == "/pulls":
+                number = 100 + int(data["head"].split("-")[1])
+                repo = {"full_name": hub.cfg["repository"]}
+                pr = hub.prs[number] = dict(
+                    number=number, state="open", merged=False, node_id=str(number), body=data["body"],
+                    head=dict(sha=self.head, ref=data["head"], repo=repo),
+                    base=dict(ref=data["base"], repo=repo), user={"login": hub.cfg["actors"]["runner"]})
+                return pr
+            if path.endswith("/reviews"):
+                return {}
+            value = hub.client(self.role).request(method, path, data)
+            if method == "POST" and path.endswith("/comments"):
+                value["html_url"] = "https://github.com/example/project/issues/1#issuecomment-1"
+            return value
+
+
+PROBE = """
+import sys
+sys.path[:0] = sys.argv[1:3]
+from test_lifecycle_parallel import probe
+probe(*sys.argv[3:])
+"""
+
+
+def launch(cmd, **options):
+    assert cmd[1] == "-I" and options["start_new_session"]
+    assert "synthetic-secret" not in " ".join(cmd)
+    env = options.get("env", os.environ)
+    assert "FOREIGN_TOKEN" not in env
+    options["env"] = {k: v for k, v in env.items() if k in (
+        "HOME", "PATH", "TMPDIR", "LANG", "_ADT_SUPERVISOR", "RUNNER_GITHUB_TOKEN")}
+    return subprocess.Popen([sys.executable, "-I", "-c", PROBE, str(ROOT), str(ROOT / "tests"),
+                             *cmd[2:]], **options)
+
+
+def probe(script, *args):
+    """Use the real isolated service and child paths with only local transports."""
+    import conftest
+
+    serving = Path(script).name == "service.py"
+    folder = Path(args[1] if serving else args[0]).parent
+    patch = pytest.MonkeyPatch()
+    conftest.build_boundary.__wrapped__(patch, folder).patch(runner)
+    service.runner_module = lambda: runner
+    runner._LIFECYCLE = core
+    core.GitHub = lambda cfg, role="runner", **kw: LocalClient(folder, role)
+    service.fetch_target = lambda cfg: service.git(cfg, "rev-parse", "main").stdout.strip()
+    api = runner.integration_api()
+    api.client_for = lambda *a: LocalClient(folder)
+    api.category = lambda *a: ([], "standard")
+    api.merge_evidence = lambda *a: "pending"
+
+    def draft(tool, config, job, cfg, opts, client, url, *, saved=None):
+        return {"chosen_tier": "standard"}, api.body_for(tool, config, job, cfg, opts, url)
+
+    api.draft = draft
+    if serving:
+        parallel.subprocess = SimpleNamespace(Popen=launch, DEVNULL=subprocess.DEVNULL)
+        poll = service.poll
+
+        def quick(cfg, client, **kw):
+            cfg["poll_seconds"] = 0.1
+            return poll(cfg, client, **kw)
+
+        service.poll = quick
+        raise SystemExit(service.main(list(args)))
+    assert "_ADT_SUPERVISOR" not in os.environ
+    assert os.environ["RUNNER_GITHUB_TOKEN"] == "synthetic-secret"
+    lock = core.lock
+
+    def watch(path, **kwargs):
+        if Path(path).name == "outbox.lock" and (folder / "go1").exists():
+            (folder / "flushing").touch()
+        return lock(path, **kwargs)
+
+    core.lock = watch
+    parallel.build(*args)
+
+
+AGENT = """
+import json, os, sys, time
+from pathlib import Path
+assert "RUNNER_GITHUB_TOKEN" not in os.environ and "FOREIGN_TOKEN" not in os.environ
+if "--version" in sys.argv:
+    print("codex-cli VERSION")
+    sys.exit(0)
+root = Path(__file__).parent
+number = Path.cwd().name.split("-")[1]
+review = "read-only" in sys.argv
+role = "reviewer" if review else "worker"
+with (root / (role + number)).open("a") as f:
+    f.write("start\\n")
+if not review:
+    deadline = time.monotonic() + 30
+    while not (root / ("go" + number)).exists() and not (root / "finish-all").exists():
+        assert time.monotonic() < deadline
+        time.sleep(.02)
+    if (root / ("fail" + number)).exists():
+        sys.exit(1)
+    Path(number + ".txt").write_text("done")
+answer = dict(summary="done", tests=[], limitations=[], status="ready_for_review")
+if review:
+    answer.update(status="ready_for_integration", findings=[])
+Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(answer))
+""".replace("VERSION", CLI_VERSION)
+
+
+def until(ready):
+    deadline = time.monotonic() + 30
+    while not ready():
+        assert time.monotonic() < deadline
+        time.sleep(.03)
+
+
+@pytest.fixture
+def running(tmp_path, monkeypatch, request):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg, _, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"], limit = getattr(request, "param", (3, 2))
+    save_config(cfg)
+    settings(cfg, "runner_config", {"enabled": True, "declared_tier": "standard"})
+    template = core.read(cfg["runner_config"])
+    use_fake(template, tmp_path, AGENT)
+    core.save(cfg["runner_config"], template)
+    _, (entry,) = supervisor.load(repo_list(tmp_path, cfg))
+    monkeypatch.setenv("RUNNER_GITHUB_TOKEN", "synthetic-secret")
+    monkeypatch.setenv("FOREIGN_TOKEN", "synthetic-secret")
+    monkeypatch.setattr(supervisor, "subprocess", SimpleNamespace(Popen=launch, DEVNULL=subprocess.DEVNULL))
+    processes = []
+    places = tmp_path / "places"
+    with pipe() as (fd, stop):
+        def start():
+            process = supervisor.start(entry, {"FOREIGN_TOKEN"}, fd, places, limit)
+            processes.append(process)
+            return process
+
+        try:
+            yield cfg, start, stop, supervisor.Worker(fd, places, limit, entry.binding)
+        finally:
+            stop.close()
+            (tmp_path / "finish-all").touch()
+            for process in processes:
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            parallel.live_jobs(Path(cfg["state_dir"]), wait=True)
+
+
+@pytest.mark.parametrize("running", [(3, 2), (2, 3)], indirect=True)
+def test_two_real_builds_keep_places_across_service_death_and_reach_pr(tmp_path, running):
+    cfg, start, stop, worker = running
+    with remote(tmp_path) as hub:
+        approved(hub, 1, "1.txt", heavy=True)
+        approved(hub, 2, "2.txt", heavy=True)
+        approved(hub, 3, "3.txt")
+        approved(hub, 4, "4.txt")
+        approved(hub, 5, "./1.txt")
+        approved(hub, 6)
+    first = start()
+    until(lambda: all((tmp_path / f"worker{n}").exists() for n in (1, 3)))
+    assert sorted(started(cfg)) == [1, 3]
+    first.kill()
+    first.wait(timeout=10)
+    with ExitStack() as held:
+        if worker.limit == 3:
+            assert worker.acquire(held)
+        assert not worker.acquire(held)
+        with core.lock(worker.folder / "heavy-build-0.lock") as free:
+            assert not free
+    previous = service.heartbeat(cfg)
+    second = start()
+    until(lambda: service.heartbeat(cfg) != previous)
+    assert sorted(started(cfg)) == [1, 3]
+    with remote(tmp_path) as hub:
+        assert all(core.state(hub.issues[n]) == "approved" for n in (2, 4, 5, 6))
+    for n in (5, 6):
+        assert service.queue_waiting(cfg)[n] == {"story": 1}
+    stop.close()
+    (tmp_path / "go3").touch()
+    until(lambda: (tmp_path / "reviewer3").exists())
+    assert second.poll() is None
+    (tmp_path / "go1").touch()
+    assert second.wait(timeout=30) == 0
+    assert {j["integration"]["pr"] for j in service.jobs(cfg)} == {101, 103}
+    assert len({c["branch"] for c in claims(cfg) if c["stage"] == "finished"}) == 2
+    for n in (1, 3):
+        for phase in ("worker", "reviewer"):
+            assert (tmp_path / f"{phase}{n}").read_text() == "start\n"
+    assert not parallel.live_jobs(Path(cfg["state_dir"]))
+    with pipe() as (fd, _), ExitStack() as held:
+        next_worker = supervisor.Worker(fd, worker.folder, 2, worker.binding)
+        assert next_worker.acquire(held, heavy=True) and next_worker.acquire(held)
+
+
+def test_service_polls_while_agents_run_and_drains_on_term(tmp_path, running):
+    cfg, start, _, _ = running
+    with remote(tmp_path) as hub:
+        approved(hub, 1, "1.txt")
+        approved(hub, 2, "2.txt")
+    process = start()
+    until(lambda: (tmp_path / "worker1").exists() and (tmp_path / "worker2").exists())
+    with remote(tmp_path) as hub:
+        hub.event(1, "draft")
+        approved(hub, 7, "7.txt")
+    (tmp_path / "go1").touch()
+    until(lambda: (tmp_path / "worker7").exists())
+    assert not (tmp_path / "reviewer1").exists()
+    (tmp_path / "fail7").touch()
+    (tmp_path / "go7").touch()
+    until(lambda: any(j["status"] == "failed" for j in service.jobs(cfg)))
+    process.terminate()
+    (tmp_path / "go2").touch()
+    assert process.wait(timeout=30) == 0
+    jobs = {j["github_number"]: j for j in service.jobs(cfg)}
+    assert jobs[1]["owner_withdrew"] and jobs[2]["integration"]["pr"] == 102
+    assert jobs[7]["status"] == "failed"
+    assert not parallel.live_jobs(Path(cfg["state_dir"]))
+    assert all(b"synthetic-secret" not in p.read_bytes()
+               for p in Path(cfg["state_dir"]).rglob("*") if p.is_file())
+
+
+def test_build_waits_for_outbox_and_another_rejection_is_issue_local(tmp_path, running):
+    cfg, start, stop, _ = running
+    with remote(tmp_path) as hub:
+        approved(hub, 1, "1.txt")
+        hub.issue(2, "draft")
+    process = start()
+    until(lambda: (tmp_path / "worker1").exists())
+    stop.close()
+    with core.lock(Path(cfg["state_dir"]) / "outbox.lock", wait=True):
+        bad = rejected(cfg, issue=2)
+        (tmp_path / "go1").touch()
+        until(lambda: (tmp_path / "flushing").exists())
+        assert process.poll() is None and not (tmp_path / "reviewer1").exists()
+    assert process.wait(timeout=30) == 0
+    job, = service.jobs(cfg)
+    assert job["integration"]["pr"] == 101 and not job["lifecycle_unsynced"]
+    if core.read(bad)["status"] == "pending":
+        with pytest.raises(core.TransitionRejected):
+            core.flush(cfg, LocalClient(tmp_path))
+    assert core.read(bad)["status"] == "conflict"
+
+
+def test_sync_only_reports_its_own_rejections(tmp_path):
+    cfg = dict(policy(tmp_path), max_parallel_stories=2)
+    save_config(cfg)
+    hub = Hub(cfg)
+    hub.issue(1, "draft")
+    hub.issue(2)
+    approval = hub.events_by_issue[2][-1]
+    hub.event(2, "dispatched", "runner")
+    bad = rejected(cfg, issue=1)
+    job = dict(id="other", status="running_worker", round=1,
+               assignment={"lifecycle": {"issue": 2, "event": approval["id"]}})
+    core.sync_job(cfg["config_path"], job, hub.client())
+    assert not job["lifecycle_unsynced"] and core.state(hub.issues[2]) == "in-progress"
+    assert core.read(bad)["status"] == "pending"
+    with pytest.raises(core.TransitionRejected):
+        core.flush(cfg, hub.client())
+    assert core.read(bad)["status"] == "conflict"

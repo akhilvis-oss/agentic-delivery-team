@@ -143,8 +143,8 @@ including private repositories. It authenticates only with the Runner App, using
 an isolated temporary Git repository with no credential helpers or inherited Git
 configuration. The exact fetched commit is saved as `start_commit` in the private
 claim before worktree creation; the story branch starts from that SHA, never a
-local branch. Polling executes jobs one at a time, so a merge that lands before
-the next story starts is included by its next fetch. All continuations merge the fetched target into their saved source commit. This does not select GitHub's default
+local branch. Each story sees the merges included in its own fetch. A later
+merge does not update an already running story. All continuations merge the fetched target into their saved source commit. This does not select GitHub's default
 branch automatically or change PR delivery.
 
 A failed fetch, missing remote branch or App authentication failure records the
@@ -234,8 +234,9 @@ take a place if its admission check finishes before the marker is published.
 Use Ctrl-C or send SIGTERM to the supervisor to stop taking new work and
 wait for active builds to finish. Restart with the same command and state.
 Stop before editing the list or configs. Existing claims and retry schedules
-survive restarts. Killing a worker releases its places, but a surviving agent
-can run to completion outside the count. Reconcile interrupted work before
+survive restarts. With parallel stories enabled, each build process holds its
+own places across worker restarts. Killing the process running the agent
+coordinator itself can still leave a surviving agent outside the count. Reconcile interrupted work before
 resuming it. Start the supervisor by hand. Shared upgrades are disabled.
 
 ## Product clarifications and owner decisions
@@ -673,7 +674,7 @@ attempt's unpublished work is deliberately excluded.
 
 ## Approved-story queue
 
-Only one new story per repository runs at a time. Approved `priority:high` stories
+By default one story per repository runs at a time. Approved `priority:high` stories
 go first, then current owner approval order; a re-approval takes a new position.
 Priority is trusted only when its latest add/remove event came from the owner or
 Product, and never bypasses approval, dependencies or the occupied slot.
@@ -695,16 +696,41 @@ cycles) and closed-unmerged dependencies stop with `dependency_closed_unmerged`,
 without an upgrade-blocking claim error. Reconcile the named dependency or fix
 the line and re-approve. The service does not retry these decisions.
 
-A story keeps the slot through its open PR, including a retired delivery waiting
+At the default limit of 1, a story keeps the slot through its open PR, including a retired delivery waiting
 for owner merge. Closing/merging that PR, closing the issue, or stopping without
 an open PR frees it. An explicitly scheduled automatic retry retains the slot;
 same-story re-approvals and continuations do not wait for themselves. Already
 dispatched stories continue normally.
 
+To build independent stories together, set `"max_parallel_stories": 2` in the
+private lifecycle configuration before starting the service. Use an integer
+from 1 to 32. Above 1, the service keeps polling during builds, tests and
+reviews. Each job uses its own worktree, branch, runner state and child process.
+The supervisor's shared and heavy limits still apply to each build.
+
+Before approval, add one line to each story that can run alongside others.
+
+```markdown
+**Files:** src/parser.py, tests/parser/
+```
+
+Use comma-separated repository-relative paths without spaces. Folders include
+their descendants. The queue compares the approved lists, ignoring case,
+redundant slashes and `.` components. Missing, ambiguous or wildcard lists
+make the story run alone. The list describes expected changes and does not
+restrict what the builder can edit. An open PR or scheduled retry still
+reserves its files but uses no build place while idle. A conflicting story
+stays approved. Run `status` to see which issue it is waiting for.
+
+On SIGINT or SIGTERM the parallel service stops taking work and waits for
+its builds to finish. After a service crash, restart with the same private
+configuration and state. The service recognizes live builds by their runner
+locks. An abandoned running phase still requires reconciliation.
+
 Status and stand-up show what each waiting story depends on, rather than calling
 it stale. Status may lag one poll. Unchanged waiting adds no dependency requests;
 an occupied slot's PR is read once per poll. Waiting does not block a service
-upgrade. Configurable parallel lanes and PR refresh are separate work.
+upgrade.
 
 ### Owner withdrawal
 
