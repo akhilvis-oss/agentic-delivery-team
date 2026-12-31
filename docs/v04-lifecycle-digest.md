@@ -224,6 +224,13 @@ taken, a new story stays `status:approved` and recovered jobs and retries keep
 their status. They try again on a later poll. Check each repository with
 `python -m lifecycle.service --config /absolute/first/lifecycle.json status`.
 
+With multiple repositories on a list, an approved `priority:high` story waiting
+for a build place takes precedence over new ordinary work. A heavy story gets
+this precedence when it can take a heavy place. Running work, retries and
+delivery continue under the existing limits. The marker expires after three of
+the waiting repository's poll intervals unless renewed. Ordinary work can still
+take a place if its admission check finishes before the marker is published.
+
 Use Ctrl-C or send SIGTERM to the supervisor to stop taking new work and
 wait for active builds to finish. Restart with the same command and state.
 Stop before editing the list or configs. Existing claims and retry schedules
