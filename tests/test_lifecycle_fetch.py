@@ -252,6 +252,7 @@ def test_pre_fetch_dispatched_claim_retries_without_local_fallback(tmp_path, mon
     claim = core.read(claim_path)
     assert claim["stage"] == "dispatched"
     claim.pop("start_commit")  # A receipt from before authenticated fetches.
+    remove_saved_branch(cfg, runner, claim)
     core.save(claim_path, claim)
     monkeypatch.setattr(service, "ensure_worktree", original)
     cfg["base_branch"] = "missing"

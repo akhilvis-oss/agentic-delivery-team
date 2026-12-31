@@ -415,3 +415,16 @@ def test_accepted_legacy_job_is_not_silently_skipped(tmp_path, monkeypatch, stag
     assert job["status"] == "needs_owner" and job["continuation"]
     assert job["blocked_reason"]["reason_code"] == "delivery_disabled"
     assert core.state(hub.issues[1]) == "needs-owner"
+
+
+@pytest.mark.parametrize("ref,records,expected", [
+    ("runner/new", [("old", "trunk"), ("new", None)], {"release"}),  # Continued without a new commit.
+    ("runner/new", [("new", None), ("new", "trunk")], {"trunk"}),
+    ("runner/new", [("old", "trunk")], set()),
+    ("other", [("old", "trunk"), ("new", None)], set()),
+    (None, [("old", None)], {"release"}),
+])
+def test_review_counts_for_its_own_job_branch(ref, records, expected):
+    evidence = [dict(kind="review", outcome="ready_for_integration", commit="a" * 40, job=job,
+                     **({"base_branch": branch} if branch else {})) for job, branch in records]
+    assert core.reviewed_bases({"base_branch": "release"}, evidence, {"sha": "a" * 40, "ref": ref}) == expected

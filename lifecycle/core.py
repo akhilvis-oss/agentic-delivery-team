@@ -1230,7 +1230,10 @@ class WorkflowRecords:
                         repo = self.cfg["_poll_repository"]
                 else:
                     repo = client.request("GET", "/")
-            valid = branch == base_branch({}, repository=repo)
+            repo = repo() if callable(repo) else repo
+            # Records can come from a default branch that stories can't target.
+            valid = (isinstance(repo, dict) and branch == repo.get("default_branch")
+                     or branch == base_branch({}, repository=repo))
         started = metadata_time(row.get("run_started_at"))
         completed = row.get("status") == "completed"
         ended = metadata_time(row.get("updated_at")) if completed else None
@@ -1700,9 +1703,12 @@ def owner_merge_verified(cfg, issue, evidence, pr):
 def reviewed_bases(cfg, evidence, head):
     matches = [r for r in evidence if r["kind"] == "review"
                and r["outcome"] == "ready_for_integration" and r["commit"] == head.get("sha")]
-    pinned = [r for r in matches if "base_branch" in r]
-    if pinned:
-        matches = [r for r in pinned if head.get("ref") == "runner/" + r["job"]]
+    # Continued work can have the same reviewed commit as the job before it.
+    own = [r for r in matches if head.get("ref") == "runner/" + r["job"]]
+    if own:
+        matches = [r for r in own if "base_branch" in r] or own
+    elif any("base_branch" in r for r in matches):
+        return set()  # A named branch counts only for its own job.
     return {base_branch(cfg, saved=r) for r in matches}
 
 

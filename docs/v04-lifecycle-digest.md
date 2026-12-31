@@ -123,7 +123,7 @@ To deliver to an existing branch such as `team/develop` or `release-1.2`, set
 The lifecycle guard still runs on the default branch. Its issue records,
 including approvals and owner finishes, count on the target or the default
 branch reported by GitHub. Finish or withdraw open stories before changing
-the repository's default branch. If an earlier approval was refused, approve
+`base_branch` or the repository's default branch. If an earlier approval was refused, approve
 the story again.
 
 For a merge into a non-default branch, the lifecycle workflow closes the
