@@ -2702,7 +2702,22 @@ def label_rejected_story(cfg, client, number, rejected):
     return False
 
 
+def _wait_for_status_change():
+    time.sleep(1)
+
+
 def guard_issue(cfg, client, number, *, rejected_approval=None):
+    result = _guard_issue_once(cfg, client, number, rejected_approval, recheck=False)
+    if result is not None:
+        return result
+    # The runner adds the new status before removing the old one. Replay the
+    # whole decision so a concurrent owner action gets its usual handling.
+    _wait_for_status_change()
+    return _guard_issue_once(cfg, client, number, rejected_approval, recheck=True)
+
+
+def _guard_issue_once(cfg, client, number, rejected_approval, *, recheck):
+    """Return None only when an ordinary restoration needs a second look."""
     events = client.events(number)
     issue = client.issue(number)
     if is_support_issue(issue, events):
@@ -2764,10 +2779,18 @@ def guard_issue(cfg, client, number, *, rejected_approval=None):
         issue = client.issue(number)
     if canonical in {"blocked", "needs-owner", "needs-primary"}:
         client.notify(number)
+    if (canonical == "draft" and event is not None
+            and owner_draft_event(cfg, events) == event):
+        if statuses != {"status:draft"}:
+            client.set_state(number, "draft")
+            return True
+        return False
     try:
         actual = state(issue)
     except ValueError:
         actual = None
+    if not recheck and actual != canonical:
+        return None
     if canonical in {"blocked", "needs-owner", "needs-primary"}:
         actor = event.get("actor", {}).get("login")
         # Compare concrete logins: the owner can also hold the Product role.
@@ -2801,14 +2824,20 @@ def guard_issue(cfg, client, number, *, rejected_approval=None):
             queue(cfg, record, role="workflow")
             flush(cfg, client)
             return actual != canonical
-    if (canonical == "draft" and event is not None
-            and owner_draft_event(cfg, events) == event):
-        if statuses != {"status:draft"}:
-            client.set_state(number, "draft")
-            return True
-        return False
     if actual == canonical:
-        return False
+        if not recheck:
+            return False
+        # An older runner event cannot excuse a later status addition, or a
+        # removal of its own status: whoever put that back may lack permission.
+        latest = max((e for e in events
+                      if e.get("event") == "labeled"
+                      and e.get("label", {}).get("name", "").startswith("status:")
+                      or e.get("event") == "unlabeled"
+                      and e.get("label", {}).get("name") == "status:" + canonical),
+                     key=lambda e: int(e["id"]), default=None)
+        if (event is not None and event == latest
+                and event.get("actor", {}).get("login") == cfg["actors"]["runner"]):
+            return False
     client.set_state(number, canonical)
     # The target may already be present, producing no new labeled event.
     # Bind only to the newest matching workflow event, never another actor or label.

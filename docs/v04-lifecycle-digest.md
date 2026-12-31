@@ -577,6 +577,14 @@ Delivery evidence (PR link, reviewed head and optional smoke result) is rendered
 the stop record's notice at send time. Approval rejections retain their existing
 notices. An owner stop is always noticed, even when the previous label remains.
 
+The runner adds the new status before removing the old one. Before restoring
+a mismatch, the guard waits one second, then reads the events and issue again
+and works out the last permitted status from the fresh history. If the latest
+status addition was a permitted runner change and only that status remains,
+the guard leaves it alone without a comment. It still restores and explains
+unauthorized changes and persistent conflicts. If either read fails, the guard
+run fails without restoring from the earlier snapshot.
+
 Restorations with exactly job `guard`, kind `guard` and reason
 `invalid_status_change` are excluded by `records()` from status, dispatch ownership
 and owner-merge evidence, including the 25 older parseable restoration records.

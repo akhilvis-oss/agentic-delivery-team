@@ -1,8 +1,19 @@
 """Shared test fixtures."""
 
 import sys
+from unittest.mock import Mock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def guard_wait(monkeypatch):
+    """Let tests finish a status change during the guard's wait without sleeping."""
+    from lifecycle import core
+
+    wait = Mock()
+    monkeypatch.setattr(core, "_wait_for_status_change", wait)
+    return wait
 
 
 @pytest.fixture(autouse=True)
