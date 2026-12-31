@@ -184,6 +184,7 @@ an owner-only directory. For example, save the following as `repos.json`.
 ```json
 {
   "max_builds": 2,
+  "max_heavy_builds": 1,
   "repos": [
     {"id": "first", "config": "/absolute/first/lifecycle.json"},
     {"id": "second", "config": "/absolute/second/lifecycle.json"}
@@ -210,17 +211,30 @@ python -m lifecycle.supervisor --repos /absolute/repos.json serve
 
 Each worker polls independently. A failed worker restarts after 30 seconds.
 `max_builds` is an integer from 1 to 32 and defaults to 2. The limit covers
-building, testing and review across this list. Each list has independent locks
-in an adjacent private directory (`repos.json.state` here). Leave that
-directory in place. When all places are taken, a new story stays
-`status:approved` and recovered jobs and retries keep their status. They try
-again on a later poll. Check each repository with
+building, testing and review across this list, including delivery.
+`max_heavy_builds` is an integer from 1 to `max_builds` and defaults to 1.
+Put `**Load:** heavy` on its own line in the approved story to count it towards
+both limits. The supervisor uses the text saved with the claim. While a story
+waits for a heavy place, ordinary stories can still use available build places.
+The line has no effect without the supervisor.
+
+Each list has independent locks in an adjacent private directory
+(`repos.json.state` here). Leave that directory in place. When all places are
+taken, a new story stays `status:approved` and recovered jobs and retries keep
+their status. They try again on a later poll. Check each repository with
 `python -m lifecycle.service --config /absolute/first/lifecycle.json status`.
+
+With multiple repositories on a list, an approved `priority:high` story waiting
+for a build place takes precedence over new ordinary work. A heavy story gets
+this precedence when it can take a heavy place. Running work, retries and
+delivery continue under the existing limits. The marker expires after three of
+the waiting repository's poll intervals unless renewed. Ordinary work can still
+take a place if its admission check finishes before the marker is published.
 
 Use Ctrl-C or send SIGTERM to the supervisor to stop taking new work and
 wait for active builds to finish. Restart with the same command and state.
 Stop before editing the list or configs. Existing claims and retry schedules
-survive restarts. Killing a worker releases its place, but a surviving agent
+survive restarts. Killing a worker releases its places, but a surviving agent
 can run to completion outside the count. Reconcile interrupted work before
 resuming it. Start the supervisor by hand. Shared upgrades are disabled.
 

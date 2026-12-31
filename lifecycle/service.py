@@ -908,6 +908,10 @@ def dependency_numbers(task):
     return ()
 
 
+def heavy_story(task):
+    return "**Load:** heavy" in task.splitlines()
+
+
 TOOL_WAITS = {
     "agent": "The agent program is unavailable.",
     "version": "The agent version check failed.",
@@ -1555,7 +1559,15 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
             with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim,
                                 pr_client=pr_client):
                 ordered.append((queue.order(path), path))
-        for _, path in sorted(ordered):
+        worker = cfg.get("_supervisor")
+        critical_waiting = False
+
+        def mark_critical_wait():
+            nonlocal critical_waiting
+            worker.set_critical_wait(clock())
+            critical_waiting = True
+
+        for (_, ordinary, *_), path in sorted(ordered):
             claim = core.read(path)
             if claim["stage"] == "finished" and claim.get("cleaned"):
                 continue
@@ -1570,7 +1582,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     observed=observed, pr_client=pr_client):
                 if withdraw_claim(cfg, client, path, claim, issue, pr_client=pr_client):
                     continue
-                core.state(issue)
+                status = core.state(issue)
+                saved_wait = None
                 if claim["stage"] == "claimed" and core.can_start(issue):
                     waiting, problem = queue.decide(claim)
                     if problem:
@@ -1580,13 +1593,28 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         claim["waiting"] = waiting
                         core.save(path, claim)
                         continue
-                    claim.pop("waiting", None)
+                    saved_wait = claim.pop("waiting", None)
                 # Hold one place through dispatch and run_once, including recovery
                 # and system retries. Each claim in the poll must acquire its own.
-                worker = cfg.get("_supervisor")
+                admitted = False
                 if (worker and claim["stage"] in {"claimed", "dispatched", "enqueued"}
-                        and core.can_start(issue) and not worker.acquire(places)):
-                    continue
+                        and core.can_start(issue)):
+                    heavy = heavy_story(claim["task"])
+                    if worker.critical_ttls and claim["stage"] == "claimed" and status == "approved":
+                        # Critical claims sort first. Clear any leftover marker before ordinary starts.
+                        if ordinary and not critical_waiting:
+                            worker.set_critical_wait()
+                        critical = not ordinary and not (isinstance(saved_wait, dict) and "tool" in saved_wait)
+                        admitted = worker.acquire(
+                            places, heavy=heavy, ordinary_clock=clock if ordinary else None,
+                            on_build_wait=mark_critical_wait if critical else None,
+                        )
+                        if not ordinary and not critical_waiting:
+                            worker.set_critical_wait()
+                    else:
+                        admitted = worker.acquire(places, heavy=heavy)
+                    if not admitted:
+                        continue
                 # The current all-issues listing already proves closed/final stories
                 # cannot execute. Keep fresh evidence checks for claims that can.
                 finished = not core.can_start(issue)
@@ -1617,13 +1645,13 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         claim.update(stage="enqueued")
                         claim.pop("error", None)
                         core.save(path, claim)
-                        if worker and not worker.acquire(places):
+                        if not (admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"]))):
                             continue
                     elif (claim["stage"] == "finished" and not saved.get("retry_local_end")
                           and not saved.get("delivery_retired") and (saved.get("stop_saving")
                           or saved["status"] == "ready_for_integration" or saved["status"].startswith("running_"))):
                         completed_config = load_job_config(runner, claim["config"], pr_client, cfg)
-                        if not worker or worker.acquire(places):
+                        if admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"])):
                             runner.run_once(completed_config, task_id=claim["job"])
                 if claim["stage"] == "finished":
                     events = client.events(claim["issue"])
@@ -1832,6 +1860,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                             claim["readiness_stopped"] = True
                     core.save(path, claim)
                 processed.append(claim["job"])
+        if worker and worker.critical_ttls and not critical_waiting:
+            worker.set_critical_wait()
         for error_path in error_paths:
             number = core.read(error_path)["issue"]
             if number in by_number and number not in failed | skipped:
