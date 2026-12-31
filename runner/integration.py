@@ -435,13 +435,15 @@ def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
     After pushing, persisted drafts keep their original rules and tier.
     Existing deliveries without a draft retain their original configured tier.
     """
+    from lifecycle.core import base_branch
+
     story = job["assignment"]["task_text"]
     fences = story_without_fences(story)
     story_criteria = criteria(story, fences=fences)
     gate = load_gate()
+    target = base_branch(cfg, saved=job["assignment"])
     if saved is None:
         try:
-            target = cfg.get("base_branch", "main")
             branch = client.request("GET", "/branches/" + urllib.parse.quote(target, safe=""))
             target_sha = branch["commit"]["sha"]
             if not runner.SHA.fullmatch(target_sha):
@@ -474,7 +476,7 @@ def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
                     receipt_url, invalid_story_tier=saved["invalid_story_tier"],
                     requirements=requirements, story_criteria=story_criteria)
     errors = gate.validate({"body": body, "head": {"sha": job["head_commit"]},
-                            "base": {"ref": cfg.get("base_branch", "main")}},
+                            "base": {"ref": target}},
                            saved["changed_files"], saved["rules"])
     from lifecycle.private_content import scan_text
     findings = list(scan_text(body))
@@ -508,6 +510,8 @@ def release_work(runner, config, job, opts):
 
 
 def bound_pr(client, cfg, config, job, delivery, *, expected=None):
+    from lifecycle.core import base_branch
+
     pr = client.request("GET", f"/pulls/{delivery['pr']}")
     actual = snapshot(pr)
     if expected is not None and pr.get("merged"):
@@ -519,7 +523,7 @@ def bound_pr(client, cfg, config, job, delivery, *, expected=None):
             or pr["head"]["ref"] != config["branch"]
             or pr["head"]["repo"]["full_name"] != cfg["repository"]
             or pr["base"]["repo"]["full_name"] != cfg["repository"]
-            or pr["base"]["ref"] != cfg.get("base_branch", "main")):
+            or pr["base"]["ref"] != base_branch(cfg, saved=job.get("assignment", {}))):
         raise ValueError("PR binding changed")
     return pr
 
@@ -742,6 +746,7 @@ def advance(runner, config, path, job, client=None):
     core = runner.lifecycle_api()
     try:
         cfg = core.load_config(config["lifecycle_config"])
+        target = core.base_branch(cfg, saved=job["assignment"])
         client = client or client_for(core, cfg, config)
     except Exception:
         delivery.update(stage="blocked", reason="publication_failed")
@@ -973,7 +978,7 @@ def advance(runner, config, path, job, client=None):
         if delivery["stage"] == "receipted":
             pr = write("create_pr", lambda: client.request("POST", "/pulls", {
                 "title": f"Implement approved story #{job['github_number']}",
-                "head": config["branch"], "base": cfg.get("base_branch", "main"), "body": delivery["body"]}))
+                "head": config["branch"], "base": target, "body": delivery["body"]}))
             delivery.update(pr=pr["number"], node_id=pr["node_id"], stage="created")
             persist()
         pr = read_pr()

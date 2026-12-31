@@ -12,7 +12,7 @@ import pytest
 
 from lifecycle import core, parallel, service, supervisor
 from test_lifecycle import ROOT, Hub, configured_service, policy
-from test_lifecycle_delivery import open_runner_pr, settings, story
+from test_lifecycle_delivery import open_runner_pr, settings, story, trunk
 from test_lifecycle_finished import rejected
 from test_lifecycle_supervisor import pipe, repo_list, save_config
 from test_runner import CLI_VERSION, runner, use_fake
@@ -667,9 +667,10 @@ def again(cfg, hub, at, *, worker=None, run_jobs=True):
 
 
 @pytest.fixture
-def corrected(tmp_path, monkeypatch):
+def corrected(tmp_path, monkeypatch, request):
     """A failed check queued a correction. Builds run in place of their child process."""
-    cfg, hub, tool, calls = open_runner_pr(tmp_path, monkeypatch)
+    options = trunk(tmp_path, monkeypatch) if getattr(request, "param", None) else {}
+    cfg, hub, tool, calls = open_runner_pr(tmp_path, monkeypatch, **options)
     save_config(dict(cfg, max_parallel_stories=2))
     assert again(cfg, hub, 200)["status"] == "queued" and len(calls) == 2
     monkeypatch.setattr(tool.integration_api(), "merge_evidence", lambda *args: "pending")
@@ -700,6 +701,7 @@ def corrected(tmp_path, monkeypatch):
     return cfg, hub, tool, spawned
 
 
+@pytest.mark.parametrize("corrected", [None, "trunk"], indirect=True)
 @pytest.mark.parametrize("crowded", [False, True])
 def test_queued_correction_builds_in_its_own_process_and_place(tmp_path, corrected, monkeypatch, crowded):
     cfg, hub, tool, spawned = corrected
@@ -726,7 +728,9 @@ def test_queued_correction_builds_in_its_own_process_and_place(tmp_path, correct
                 with core.lock(worker.folder / name) as free:
                     assert not free
             assert len(args) == 6  # Config, job, binding, then two places and the runner lock.
+            hub.calls.clear()
             build(*args)
+            assert ("GET", "/", None) not in hub.calls  # Its branch is saved.
 
         monkeypatch.setattr(parallel, "build", in_place)
         poll(500)

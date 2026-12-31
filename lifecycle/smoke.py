@@ -369,7 +369,7 @@ def evidence(policy, client, number):
             or pr["head"]["sha"] != review["commit"]
             or pr["head"]["repo"]["full_name"] != policy["repository"]
             or pr["base"]["repo"]["full_name"] != policy["repository"]
-            or pr["base"]["ref"] != policy.get("base_branch", "main")
+            or pr["base"]["ref"] != core.base_branch(policy, saved=review)
             or not re.search(rf"\bCloses\s+#{number}\b", pr.get("body") or "", re.I)):
         return 3, terminal, category
     gate = core.trusted_gate(policy, client, pr, strict_snapshot=True)
@@ -378,6 +378,7 @@ def evidence(policy, client, number):
     fresh = client.request("GET", f"/pulls/{pr['number']}")
     if (fresh["head"]["sha"] != pr["head"]["sha"]
             or fresh["base"]["sha"] != pr["base"]["sha"]
+            or fresh["base"]["ref"] != pr["base"]["ref"]
             or fresh["state"] != pr["state"] or fresh.get("body") != pr.get("body")):
         return 4, True, "unavailable"
     if (not stop or stop not in records or stop["to"] != "needs-owner"

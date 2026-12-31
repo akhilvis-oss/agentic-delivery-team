@@ -75,6 +75,10 @@ class Unavailable(RuntimeError):
     pass
 
 
+class DefaultBranchUnavailable(Unavailable):
+    pass
+
+
 class PermissionRefused(Unavailable):
     """GitHub refused a read with HTTP 403."""
 
@@ -216,6 +220,21 @@ def validate_base_branch(name):
         raise ValueError("Invalid base branch. Set base_branch to a valid Git branch name.")
     if name == "runner" or name.startswith("runner/"):
         raise ValueError("Invalid base branch. The service reserves runner and runner/ branches.")
+
+
+def base_branch(cfg, *, saved=None, repository=None):
+    """Resolve a saved target or select a target for new work."""
+    if saved is not None or "base_branch" in cfg:
+        branch = (saved or {}).get("base_branch", cfg.get("base_branch", "main"))
+        validate_base_branch(branch)
+        return branch
+    try:
+        repo = repository() if callable(repository) else repository
+        branch = repo.get("default_branch") if isinstance(repo, dict) else None
+        validate_base_branch(branch)
+    except (Unavailable, ValueError):
+        raise DefaultBranchUnavailable("Repository default branch is unavailable") from None
+    return branch
 
 
 def load_config(path, *, local=True):
@@ -472,6 +491,7 @@ def _record(
     exception_class=None,
     function=None,
     run=None,
+    base_branch=None,
 ):
     mapped_target = STATUS_NAMES.get(target)
     if (
@@ -574,6 +594,12 @@ def _record(
                 or any(type(value) is not int or value < 1 for value in run.values())):
             raise ValueError("Invalid workflow run binding")
         record["run"] = run
+    if base_branch is not None:
+        if kind != "review" or outcome != "ready_for_integration" or commit is None:
+            raise ValueError("A base branch requires a successful review")
+        validate_base_branch(base_branch)
+        record["base_branch"] = base_branch
+        record["key"] = key([record["key"], base_branch])
     if owner_question is not None or failed_tests is not None:
         if mapped_target not in {"blocked", "needs-owner", "needs-primary"}:
             raise ValueError("Stop details require a stopped task")
@@ -955,11 +981,15 @@ def record_body(record):
     if record.get("continuation") and record.get("reason") != "owner_withdrew":
         tail = ("\n\nSaved work is available. Re-approve to continue it, or add "
                 "Restart: fresh under Owner decisions and re-approve to restart fresh.")
+    payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
+    if "base_branch" in record:
+        # A valid Git branch can still contain an HTML comment delimiter.
+        payload = payload.replace("<", r"\u003c").replace(">", r"\u003e")
     return (
         "Task lifecycle record (public details; no approval implied).\n"
         + explanation
         + PREFIX
-        + json.dumps(record, sort_keys=True, ensure_ascii=False)
+        + payload
         + SUFFIX
         + tail
     )
@@ -1128,6 +1158,7 @@ def parsed_records(cfg, comments, expected_issue, *, include_restorations=False)
                 exception_class=item.get("exception_class"),
                 function=item.get("function"),
                 run=item.get("run"),
+                base_branch=item.get("base_branch"),
             )
             if (
                 set(item) != set(expected) | {"from", "actor"}
@@ -1209,7 +1240,7 @@ class WorkflowRecords:
         self.policy = {
             "repository": cfg["repository"],
             "path": cfg.get("lifecycle_workflow", LIFECYCLE_WORKFLOW),
-            "branch": cfg.get("base_branch", "main"),
+            "branch": cfg.get("base_branch"),
         }
 
     def _attempt(self, run):
@@ -1251,11 +1282,18 @@ class WorkflowRecords:
         valid = valid and isinstance(branch, str) and bool(branch)
         if valid and branch != self.policy["branch"]:
             # GitHub runs issue workflows on the repository's default branch.
-            repo = client.request("GET", "/")
-            default = repo.get("default_branch") if isinstance(repo, dict) else None
-            if not isinstance(default, str) or not default:
-                raise Unavailable("Repository default branch is unavailable")
-            valid = branch == default
+            repo = self.cfg.get("_event_repository")
+            if repo is None:
+                if "default_branch" in repository or "_poll_repository" in self.cfg:
+                    repo = repository
+                    if "default_branch" not in repo:
+                        repo = self.cfg["_poll_repository"]
+                else:
+                    repo = client.request("GET", "/")
+            repo = repo() if callable(repo) else repo
+            # Records can come from a default branch that stories can't target.
+            valid = (isinstance(repo, dict) and branch == repo.get("default_branch")
+                     or branch == base_branch({}, repository=repo))
         started = metadata_time(row.get("run_started_at"))
         completed = row.get("status") == "completed"
         ended = metadata_time(row.get("updated_at")) if completed else None
@@ -1330,9 +1368,8 @@ def observed_prs(cfg, client, issue, evidence, numbers, *, pr_client=None):
     if not numbers or not any(item["to"] == "dispatched" and has_role(cfg, item["actor"], "runner")
                               for item in evidence):
         return
-    reviewed = [item for item in evidence if item["kind"] == "review"
-                and item["outcome"] == "ready_for_integration"]
-    if not reviewed:
+    if not any(item["kind"] == "review" and item["outcome"] == "ready_for_integration"
+               for item in evidence):
         return
     reader = client if client.role == "workflow" else (
         pr_client if pr_client is not None else pull_request_client(cfg, client))
@@ -1340,10 +1377,8 @@ def observed_prs(cfg, client, issue, evidence, numbers, *, pr_client=None):
         pr = reader.request("GET", f"/pulls/{number}")
         if (pr.get("number") != number or pr.get("state") not in {"open", "closed"}
                 or type(pr.get("merged")) is not bool or pr["merged"] and pr["state"] != "closed"
-                or pr.get("base", {}).get("ref") != cfg.get("base_branch", "main")
                 or (pr.get("head", {}).get("repo") or {}).get("full_name") != cfg["repository"]
-                or not any(item.get("pr") in {None, number}
-                           and item["commit"] == pr.get("head", {}).get("sha") for item in reviewed)
+                or pr.get("base", {}).get("ref") not in reviewed_bases(cfg, evidence, pr)
                 or pr.get("user", {}).get("login") not in cfg["actors"].values()
                 or issue not in {int(n) for n in re.findall(r"\bCloses\s+#([1-9]\d*)\b", pr.get("body") or "", re.I)}):
             continue
@@ -1721,15 +1756,25 @@ def owner_merge_verified(cfg, issue, evidence, pr):
         and any(r["kind"] == "transition" and r["to"] == "dispatched"
                 and has_role(cfg, r["actor"], "runner") for r in evidence)
         and pr.get("merged") is True
-        and pr["base"]["ref"] == cfg.get("base_branch", "main")
+        and pr["base"]["ref"] in reviewed_bases(cfg, evidence, pr)
         and pr["head"].get("repo", {}).get("full_name") == cfg["repository"]
         and pr.get("user", {}).get("login") in set(cfg["actors"].values())
         and issue in {int(n) for n in re.findall(
             r"\bCloses\s+#([1-9]\d*)\b", pr.get("body") or "", re.I)}
-        and any(r["kind"] == "review" and r["outcome"] == "ready_for_integration"
-                and r.get("pr") in {None, pr["number"]}
-                and r["commit"] == pr["head"]["sha"] for r in evidence)
     )
+
+
+def reviewed_bases(cfg, evidence, pr):
+    head = pr.get("head", {})
+    matches = [r for r in evidence if r["kind"] == "review" and r["outcome"] == "ready_for_integration"
+               and r.get("pr") in {None, pr.get("number")} and r["commit"] == head.get("sha")]
+    # Continued work can have the same reviewed commit as the job before it.
+    own = [r for r in matches if head.get("ref") == "runner/" + r["job"]]
+    if own:
+        matches = [r for r in own if "base_branch" in r] or own
+    elif any("base_branch" in r for r in matches):
+        return set()  # A named branch counts only for its own job.
+    return {base_branch(cfg, saved=r) for r in matches}
 
 
 def can_start(issue, records=()):
@@ -2119,6 +2164,14 @@ def job_withdrawal_record(cfg, job):
                              head=job.get("head_commit"), continuation=kept)
 
 
+def review_branch(cfg, job):
+    """Name the branch only when a reader without the field would use another one."""
+    branch = job["assignment"].get("base_branch")
+    if branch is not None:
+        validate_base_branch(branch)
+    return None if branch == cfg.get("base_branch", "main") else branch
+
+
 def job_records(cfg, job):
     binding = job["assignment"].get("lifecycle")
     if not binding:
@@ -2226,6 +2279,7 @@ def job_records(cfg, job):
         if count and failures is None and not correction:
             names = [n for r in failed for n in (r.get("failed_tests") or {}).get("names", [])]
             failures = safe_failures({"count": count, "names": names})
+    branch = review_branch(cfg, job) if outcome == "ready_for_integration" else None
     return [
         public_record(
             cfg,
@@ -2245,6 +2299,7 @@ def job_records(cfg, job):
             stop_details=details,
             continuation=job.get("continuation", False),
             stop_save_failed=job.get("stop_save_failed", False),
+            base_branch=branch,
         )
     ]
 
@@ -2272,7 +2327,8 @@ def sync_job(config_path, job, client=None, checked_head=None, *, pr_client=None
             raise IntegrityError("Invalid correction review")
         record = public_record(cfg, binding["issue"], job["id"], job["round"], "pr-open",
                                commit=checked_head, event=binding["event"], kind="review",
-                               outcome="ready_for_integration", pr=delivery["pr"], gate="pass")
+                               outcome="ready_for_integration", pr=delivery["pr"], gate="pass",
+                               base_branch=review_branch(cfg, job))
         record.update({"from": "pr-open", "actor": cfg["actors"]["runner"]})
         checked_review = queue(cfg, record)
     for record in local:
@@ -3057,7 +3113,9 @@ def pr_event(cfg, client, event):
                 and pr["user"]["login"] == cfg["actors"]["runner"]
                 and event.get("sender", {}).get("login") == cfg["actors"]["runner"]
                 and pr["head"]["repo"]["full_name"] == cfg["repository"]
-                and pr["base"]["ref"] == cfg.get("base_branch", "main")
+                # A pull request from before the default was looked up can still target main.
+                and pr["base"]["ref"] in {cfg.get("base_branch", "main"),
+                                          base_branch(cfg, repository=event.get("repository"))}
                 and pr["body"] == incoming["body"]
                 and f'Tested head: {pr["head"]["sha"]}' in (pr["body"] or "").splitlines()):
             return
@@ -3084,27 +3142,28 @@ def pr_event(cfg, client, event):
         if not issues:
             print("not a lifecycle task; skipped")
         return
-    if pr["base"]["ref"] != cfg.get("base_branch", "main"):
-        raise Unavailable("PR targets an unsupported lifecycle base")
+    if pr.get("head", {}).get("repo", {}).get("full_name") != cfg["repository"]:
+        raise Unavailable("Foreign PR cannot drive lifecycle state")
+    if pr.get("user", {}).get("login") not in set(cfg["actors"].values()):
+        raise Unavailable("Untrusted PR actor")
+    for issue, evidence in managed.items():
+        bases = reviewed_bases(cfg, evidence, pr)
+        if not bases:
+            earlier = {base_branch(cfg, saved=r) for r in evidence
+                       if r["kind"] == "review" and r["outcome"] == "ready_for_integration"}
+            if (event["action"] == "synchronize" and pr["state"] == "open" and not pr["merged"]
+                    and pr["base"]["ref"] in earlier and pr["user"]["login"] == cfg["actors"]["runner"]
+                    and state(client.issue(issue)) == "pr-open"):
+                return
+            raise Unavailable("PR head has no trusted successful task review")
+        if bases != {pr["base"]["ref"]}:
+            raise Unavailable("PR targets an unsupported lifecycle base")
     if event["action"] == "closed":
         target = "merged" if pr["merged"] else "needs-owner"
         gate = "not_checked"
     else:
         target = "pr-open"
         gate = trusted_gate(cfg, client, pr)
-    if pr.get("head", {}).get("repo", {}).get("full_name") != cfg["repository"]:
-        raise Unavailable("Foreign PR cannot drive lifecycle state")
-    if pr.get("user", {}).get("login") not in set(cfg["actors"].values()):
-        raise Unavailable("Untrusted PR actor")
-    for issue, evidence in managed.items():
-        if not any(r["kind"] == "review" and r["outcome"] == "ready_for_integration"
-                   and r.get("pr") in {None, number} and r["commit"] == pr["head"]["sha"]
-                   for r in evidence):
-            if (event["action"] == "synchronize" and pr["state"] == "open" and not pr["merged"]
-                    and pr["user"]["login"] == cfg["actors"]["runner"]
-                    and state(client.issue(issue)) == "pr-open"):
-                return
-            raise Unavailable("PR head has no trusted successful task review")
     # Validate every managed target before creating any transition intents.
     # Unmanaged links never enter the outbox or trigger a flush of older work.
     queued = {}
@@ -3135,11 +3194,14 @@ def pr_event(cfg, client, event):
     flush(cfg, client)
     # GitHub handles closing keywords only for merges into the default branch.
     # A rerun can find the synced transition even if the close itself failed.
-    default = event.get("repository", {}).get("default_branch")
-    if (target != "merged" or not isinstance(default, str) or not default
-            or pr["base"]["ref"] == default or client.role != "workflow"
+    if (target != "merged" or client.role != "workflow"
             or pr["number"] != number or pr.get("state") != "closed"
             or pr["merged"] is not True or not pr.get("merge_commit_sha")):
+        return
+    try:
+        if pr["base"]["ref"] == base_branch({}, repository=event.get("repository")):
+            return
+    except DefaultBranchUnavailable:
         return
     for issue, path in queued.items():
         if read(path)["status"] != "synced":
@@ -3240,6 +3302,7 @@ def main(argv=None):
         event = read(args.event)
         if event["repository"]["full_name"] != cfg["repository"]:
             raise ValueError("Wrong event repository")
+        cfg["_event_repository"] = event["repository"]
         if "pull_request" in event:
             pr_event(cfg, client, event)
         else:

@@ -36,7 +36,7 @@ def transport(tmp_path, monkeypatch):
     command(remote, "commit", "--allow-empty", "-qm", "remote advance")
     cfg["base_branch"] = "target"
     for row in hub.workflow_attempts.values():
-        row["head_branch"] = "target"
+        row["repository"]["default_branch"] = hub.default_branch
     cfg["app_auth"] = {"runner": {"app_id": 1, "keychain_service": "fixture", "keychain_account": "fixture"}}
     monkeypatch.setattr(service, "fetch_target", FETCH)
     minted, network = [], []
@@ -195,12 +195,51 @@ def test_fetch_uses_configured_delivery_permissions(tmp_path, monkeypatch, enabl
     assert minted == [{"fetch_enabled": True, "integration_enabled": enabled}]
 
 
-def test_fetch_defaults_to_main(tmp_path, monkeypatch):
+def test_legacy_fetch_defaults_to_main(tmp_path, monkeypatch):
     cfg, hub, runner, remote, minted, network = transport(tmp_path, monkeypatch)
     cfg.pop("base_branch")
     core.private(cfg["state_dir"])
     assert FETCH(cfg) == command(remote, "rev-parse", "main")
     assert network[0][0][-1] == "refs/heads/main"
+
+
+@pytest.mark.parametrize("failure", ["offline", None, "", "runner/managed", "../bad", "-bad", ["trunk"]])
+def test_default_discovery_retries_without_stopping_an_existing_claim(tmp_path, monkeypatch, failure):
+    from test_lifecycle_poll_budget import SinceClient
+
+    cfg, hub, runner, remote, _, network = transport(tmp_path, monkeypatch)
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    cfg.pop("base_branch")
+    hub.default_branch = "trunk"
+    command(remote, "branch", "trunk")
+    hub.issues[1]["updated_at"] = service.timestamp(650).replace("+00:00", "Z")
+    for number in (2, 3):
+        hub.issue(number)["updated_at"] = hub.issues[1]["updated_at"]
+        hub.approve(number)
+    client = SinceClient(hub)
+    request = client.request
+    results = []
+
+    def metadata(method, path, data=None):
+        if path != "/":
+            return request(method, path, data)
+        results.append(failure)
+        if failure == "offline":
+            raise core.Unavailable("synthetic outage")
+        return {"default_branch": failure}
+
+    monkeypatch.setattr(client, "request", metadata)
+    assert service.poll(cfg, client, run_jobs=False, clock=lambda: 1000) == ["issue-1-event-101"]
+    assert results == [failure]
+    assert [c["base_branch"] for c in claims(cfg)] == ["target"]
+    assert len(network) == 1
+    assert all(core.state(hub.issues[i]) == "approved" for i in (2, 3))
+    assert service.heartbeat(cfg) == 1000
+
+    monkeypatch.setattr(client, "request", request)
+    service.poll(cfg, client, run_jobs=False, clock=lambda: 1400)
+    assert [c["base_branch"] for c in claims(cfg)] == ["target", "trunk", "trunk"]
+    assert hub.calls.count(("GET", "/", None)) == 1
 
 
 def test_pre_fetch_dispatched_claim_retries_without_local_fallback(tmp_path, monkeypatch):
@@ -213,6 +252,7 @@ def test_pre_fetch_dispatched_claim_retries_without_local_fallback(tmp_path, mon
     claim = core.read(claim_path)
     assert claim["stage"] == "dispatched"
     claim.pop("start_commit")  # A receipt from before authenticated fetches.
+    remove_saved_branch(cfg, runner, claim)
     core.save(claim_path, claim)
     monkeypatch.setattr(service, "ensure_worktree", original)
     cfg["base_branch"] = "missing"
@@ -252,6 +292,16 @@ def test_fetch_isolates_source_config_and_inherited_credentials(tmp_path, monkey
     assert network[0][1]["env"]["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
 
 
+def remove_saved_branch(cfg, runner, claim):
+    claim.pop("base_branch")
+    path = Path(cfg["state_dir"]) / "jobs" / claim["job"] / "runner-state" / "tasks" / (claim["job"] + ".json")
+    if path.exists():
+        job = runner.read(path)
+        job["assignment"].pop("base_branch")
+        job["assignment_sha256"] = runner.digest(job["assignment"])
+        runner.save(path, job)
+
+
 def legacy_dispatch(tmp_path, monkeypatch, boundary):
     cfg, hub, runner, remote, minted, network = transport(tmp_path, monkeypatch)
     owner, name = ((service, "ensure_worktree") if boundary == "worktree"
@@ -270,6 +320,7 @@ def legacy_dispatch(tmp_path, monkeypatch, boundary):
     claim = core.read(path)
     assert claim["stage"] == "dispatched"
     start = claim.pop("start_commit")  # Simulate a pre-upgrade dispatch receipt.
+    remove_saved_branch(cfg, runner, claim)
     core.save(path, claim)
     command(remote, "commit", "--allow-empty", "-qm", "later remote merge")
     assert command(remote, "rev-parse", "HEAD") != start
@@ -302,6 +353,7 @@ def test_legacy_dispatch_preserves_existing_work_without_fetch(
     assert all(p.read_bytes() == content for p, content in receipts.items())
     job = service.jobs(cfg)[0]
     assert job["base_commit"] == job["assignment"]["base_commit"] == start
+    assert "base_branch" not in recovered and "base_branch" not in job["assignment"]
     assert len(service.jobs(cfg)) == 1
 
 

@@ -25,6 +25,7 @@ def policy(tmp_path):
     cfg = core.read(ROOT / "templates/task-lifecycle.example.json")
     cfg.update(
         repository="example/project",
+        base_branch="main",
         state_dir=str(tmp_path / "lifecycle"),
         repository_root=str(tmp_path / "source"),
         worktree_root=str(tmp_path / "worktrees"),
@@ -147,7 +148,7 @@ class Hub:
             "id": run["id"], "run_attempt": 1, "event": "issues", "status": "completed",
             "repository": {"full_name": self.cfg["repository"]},
             "path": self.cfg.get("lifecycle_workflow", core.LIFECYCLE_WORKFLOW),
-            "head_branch": self.cfg.get("base_branch", "main"),
+            "head_branch": self.cfg.get("base_branch", self.default_branch),
             "run_started_at": WHEN, "updated_at": WHEN,
         }
         return run

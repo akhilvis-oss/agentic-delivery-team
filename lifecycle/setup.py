@@ -310,7 +310,11 @@ def feature_branch(files, policy, *, expected=None):
     branch = git(files.checkout, "symbolic-ref", "--quiet", "--short", "HEAD", optional=True)
     default = git(files.checkout, "symbolic-ref", "--quiet", "--short",
                   "refs/remotes/origin/HEAD", optional=True)
-    default = default.removeprefix("origin/") if default else policy.get("base_branch", "main")
+    try:
+        default = core.base_branch(
+            {} if default else policy, repository={"default_branch": default.removeprefix("origin/")})
+    except (core.DefaultBranchUnavailable, ValueError):
+        raise Refused("Cannot verify the feature branch. Refresh origin/HEAD and retry.") from None
     if not branch or branch == default:
         raise Refused("Use a feature branch with an attached HEAD.")
     if expected is not None and branch != expected:

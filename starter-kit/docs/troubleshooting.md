@@ -257,7 +257,7 @@ Expected. The guard workflow reverts status changes made by anyone who isn't all
 ### An approved story is waiting with `target_branch_fetch_failed`
 **Owner** for App installation/permissions or branch configuration; **Wait** for
 a GitHub/network outage. Before starting a story, the lifecycle service fetches
-the configured `base_branch` (default `main`) using the Runner App, including for
+the configured `base_branch` or the repository's default branch using the Runner App, including for
 private repositories. The App installation needs Contents read and Issues write;
 delivery-enabled installations retain their existing delivery permissions.
 Check that the App is installed on this repository, its updated permissions were

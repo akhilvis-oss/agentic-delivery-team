@@ -16,6 +16,7 @@ Every coding agent working in this repository follows this agreement. The **owne
 
 ## How work is done
 - Work on a feature branch and open a PR. Never push to the default branch, and never merge by hand; merges follow **Merge policy**.
+- For a lifecycle story, use the story's recorded target branch as the PR base.
 - One coherent story per PR. Keep control-critical changes in their own PR, and list risky files first in the description.
 - Every behaviour change has tests. Report results exactly as run, with counts; mark anything not run with the reason.
 - Build and test commands: `<BUILD_COMMAND>`, `<TEST_COMMAND>`.

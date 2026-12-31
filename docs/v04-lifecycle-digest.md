@@ -98,10 +98,15 @@ Readers trust only strict workflow-authored finish records; owner-account commen
 
 ## Delivering to a working branch
 
-The service fetches one `base_branch` for all stories and targets it when PR
-delivery is enabled. It defaults to `main`. To deliver to an existing branch
-such as `team/develop` or `release-1.2`, use its short Git name. The service
-reserves `runner` and `runner/` for story branches.
+When `base_branch` is omitted, the service discovers the repository's default
+branch on GitHub when it has work to claim. Leave the setting out to use that
+branch. The trusted review gate still requires the target in `allowed_bases`
+and its workflow must run for that target. If you rely on the default branch
+without `base_branch`, update the lifecycle workflow's framework version too.
+
+To deliver to an existing branch such as `team/develop` or `release-1.2`, set
+`base_branch` to its short Git name. The service reserves `runner` and
+`runner/` for story branches.
 
 1. On the default branch, set `"base_branch": "team/develop"` in
    `.github/task-lifecycle.json` and include `team/develop` in
@@ -117,8 +122,9 @@ reserves `runner` and `runner/` for story branches.
 
 The lifecycle guard still runs on the default branch. Its issue records,
 including approvals and owner finishes, count on the target or the default
-branch reported by GitHub. If the default branch changes or an earlier
-approval was refused, approve the story again.
+branch reported by GitHub. Finish or withdraw open stories before changing
+`base_branch` or the repository's default branch. If an earlier approval was refused, approve
+the story again.
 
 For a merge into a non-default branch, the lifecycle workflow closes the
 issue after verifying and recording the merge. If closing fails, rerun the
@@ -137,15 +143,22 @@ python -m lifecycle.core --config '<PRIVATE_LIFECYCLE_JSON>' flush
 
 `serve` uses `poll_seconds`. The kit leaves service installation to the owner. An optional `digest_config` lets the same loop check digest cadence. In a split install, put it in the private config. The public policy still accepts it for compatibility, and the private value takes precedence. Installs older than v0.8.0 refuse `digest_config` in the private config. Leave an existing public value in place until the v0.8.0 entry in the [changelog](../CHANGELOG.md) says it's safe to move. Only owner-approved labels dispatch normal work; `needs-primary` dispatches the configured Primary once. Other states wait. The service claims `(issue, approval event, deterministic job ID)` in durable private JSON before changing GitHub or enqueuing. Records use atomic, exclusive publication; crashes after labels/comments/enqueue are reconciled against the same claim/job rather than creating another job. Owner re-approval has a new event ID and a new job.
 
-Before dispatching each new approved story, the service fetches the configured
-`base_branch` (default `main`) directly from the configured GitHub repository,
-including private repositories. It authenticates only with the Runner App, using
+Before dispatching each new approved story, the service fetches its target branch
+directly from the configured GitHub repository, including private repositories.
+It authenticates only with the Runner App, using
 an isolated temporary Git repository with no credential helpers or inherited Git
 configuration. The exact fetched commit is saved as `start_commit` in the private
 claim before worktree creation; the story branch starts from that SHA, never a
 local branch. Each story sees the merges included in its own fetch. A later
-merge does not update an already running story. All continuations merge the fetched target into their saved source commit. This does not select GitHub's default
-branch automatically or change PR delivery.
+merge does not update an already running story. All continuations merge
+the fetched target into their saved source commit. The claim and the runner
+assignment save the branch for recovery and PR delivery. Existing records
+without a saved branch still use the configured `base_branch`, or `main` when
+it is omitted.
+
+If GitHub's default branch is unavailable or invalid, the service leaves new
+stories approved and retries discovery on the next poll. Existing claims and
+jobs continue using their own targets.
 
 A failed fetch, missing remote branch or App authentication failure records the
 fixed reason `target_branch_fetch_failed` in the claim. The story remains
