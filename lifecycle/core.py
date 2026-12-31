@@ -67,6 +67,10 @@ class StatusLabelError(ValueError):
     """An issue has no unambiguous known lifecycle state."""
 
 
+class StatusChanging(StatusLabelError):
+    """The new status may have been added before removal of the old one."""
+
+
 class Unavailable(RuntimeError):
     pass
 
@@ -175,16 +179,22 @@ def create(path, value):
 
 
 @contextlib.contextmanager
-def lock(path):
+def lock(path, *, wait=False, pass_fds=None):
     path = Path(path)
     private(path.parent)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a+") as handle:
         os.fchmod(handle.fileno(), 0o600)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             yield False
+            return
+        if pass_fds is not None:
+            # A child inherits the same open file description. LOCK_UN here
+            # would release its lock too. Let the last close release it.
+            pass_fds.append(fd)
+            yield True
             return
         try:
             yield True
@@ -227,6 +237,7 @@ def load_config(path, *, local=True):
             "app_auth",
             "upgrade",
             "system_retry_minutes",
+            "max_parallel_stories",
         }
         if not set(cfg) <= local_fields | {"digest_config"}:
             raise ValueError("Public policy fields belong in the policy file")
@@ -253,6 +264,13 @@ def load_config(path, *, local=True):
             or any(type(n) is not int or not 1 <= n <= 1440 for n in schedule)):
         raise ValueError("system_retry_minutes must contain 0 to 5 integers from 1 to 1440")
     cfg["system_retry_minutes"] = schedule
+    limit = cfg.get("max_parallel_stories", 1)
+    if type(limit) is not int or not 1 <= limit <= 32:
+        raise ValueError("max_parallel_stories must be an integer from 1 to 32")
+    if not local and "max_parallel_stories" in cfg:
+        raise ValueError("Private settings must not appear in public policy")
+    if local:
+        cfg["max_parallel_stories"] = limit
     roles = cfg.get("actors", {})
     if set(roles) != {"owner", "runner", "product", "workflow"}:
         raise ValueError("Four explicit actor roles required")
@@ -392,6 +410,8 @@ def status_labels(issue):
 
 def state(issue):
     statuses = status_labels(issue)
+    if len(statuses) == len(set(statuses)) == 2 and all(s[7:] in STATUS_NAMES for s in statuses):
+        raise StatusChanging("Issue needs exactly one known status label")
     if len(statuses) != 1 or statuses[0][7:] not in STATUS_NAMES:
         raise StatusLabelError("Issue needs exactly one known status label")
     return STATUS_NAMES[statuses[0][7:]]
@@ -1769,10 +1789,11 @@ def reject_transition(cfg, client, path, entry):
     raise TransitionRejected(message)
 
 
-def flush(cfg, client, *, pr_client=None, checked_review=None):
+def flush(cfg, client, *, pr_client=None, issue_number=None, checked_review=None):
     bind_state(cfg)
     folder = private(Path(cfg["state_dir"]) / "outbox")
-    with lock(Path(cfg["state_dir"]) / "outbox.lock") as acquired:
+    options = {"wait": True} if cfg.get("max_parallel_stories", 1) > 1 else {}
+    with lock(Path(cfg["state_dir"]) / "outbox.lock", **options) as acquired:
         if not acquired:
             return
         entries = [(p, read(p)) for p in folder.glob("*.json")]
@@ -1786,6 +1807,8 @@ def flush(cfg, client, *, pr_client=None, checked_review=None):
             if entry["status"] == "conflict" and entry.get("rejection_confirmed"):
                 continue
             record = entry["record"]
+            if issue_number is not None and record["issue"] != issue_number:
+                continue
             # A saved outbox entry cannot attest to the current check results.
             if correction_review(cfg, record) and path != checked_review:
                 continue
@@ -2017,6 +2040,10 @@ def flush(cfg, client, *, pr_client=None, checked_review=None):
                     except Unavailable:
                         entry["notification_error"] = "owner_notification_failed"
                 save(path, entry)
+            except StatusChanging:
+                if cfg.get("max_parallel_stories", 1) == 1:
+                    raise
+                blocked_issues.add(record["issue"])
             except TransitionRejected as exc:
                 rejections.append(str(exc))
                 blocked_issues.add(record["issue"])
@@ -2267,7 +2294,8 @@ def sync_job(config_path, job, client=None, checked_head=None, *, pr_client=None
                            check_failure=job["integration"].get("check_failure"))
         queue(cfg, record, notice_context=context)
     try:
-        flush(cfg, client, pr_client=pr_client, checked_review=checked_review)
+        only = binding["issue"] if binding and cfg.get("max_parallel_stories", 1) > 1 else None
+        flush(cfg, client, pr_client=pr_client, issue_number=only, checked_review=checked_review)
         if not job.get("owner_withdrew") and any(
             f["severity"] in cfg["pushback"]["minor"]
             for r in publishable_reviews(job)

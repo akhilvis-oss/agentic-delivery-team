@@ -91,10 +91,14 @@ def load_config(path):
 def overlap(a, b):
     if a['roadmap_section'] == b['roadmap_section']:
         return True
+    return paths_overlap(a['expected_files'], b['expected_files'])
+
+
+def paths_overlap(first, second):
     # Globs cannot generally prove disjointness. Conservatively serialize any
     # wildcard declarations; exact files/directories use ancestor comparison.
-    for x in a['expected_files']:
-        for y in b['expected_files']:
+    for x in first:
+        for y in second:
             if any(c in x + y for c in '*?[') or x == y or x.startswith(y.rstrip('/') + '/') or y.startswith(x.rstrip('/') + '/'):
                 return True
     return False

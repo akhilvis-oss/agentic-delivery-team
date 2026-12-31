@@ -217,10 +217,15 @@ def agent_environment(config, role="worker"):
 
 
 @contextlib.contextmanager
-def lock(path):
+def lock(path, *, inherited_fd=None):
     path = Path(path)
     private_dir(path.parent)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    if inherited_fd is None:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    else:
+        if not os.path.samestat(path.lstat(), os.fstat(inherited_fd)):
+            raise IntegrityError("Inherited lock does not belong to this runner")
+        fd = os.dup(inherited_fd)
     with os.fdopen(fd, "a+") as handle:
         os.fchmod(handle.fileno(), 0o600)
         try:
@@ -231,7 +236,8 @@ def lock(path):
         try:
             yield True
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            if inherited_fd is None:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def load_profile(path):
@@ -2229,14 +2235,15 @@ def max_attempts(config, assignment, lifecycle_cfg):
             if lifecycle_cfg else config.get("max_rounds", 2))
 
 
-def run_once(config, state=None, client=None, *, task_id=None):
+def run_once(config, state=None, client=None, *, task_id=None, lock_fd=None):
     service_retry = callable(config.get("_service_retry_clock"))
     clock = config["_service_retry_clock"] if service_retry else time.time
     if task_id is not None and not ID.fullmatch(task_id):
         raise ValueError("Invalid exact task selection")
     state = private_dir(state or config["state_dir"])
     private_dir(state / "tasks")
-    with lock(state / "runner.lock") as acquired:
+    options = {"inherited_fd": lock_fd} if lock_fd is not None else {}
+    with lock(state / "runner.lock", **options) as acquired:
         if not acquired:
             return
         jobs = [(p, read(p)) for p in sorted((state / "tasks").glob("*.json"))]

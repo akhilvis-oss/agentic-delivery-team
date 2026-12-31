@@ -34,7 +34,7 @@ ROLES = ("product", "runner")
 LOCAL_FIELDS = {
     "policy_file", "state_dir", "repository_root", "worktree_root", "runner_config",
     "primary_runner_config", "token_env", "product_token_env", "app_auth", "upgrade",
-    "system_retry_minutes",
+    "system_retry_minutes", "max_parallel_stories",
 }
 PLACEHOLDER = re.compile(r"<[A-Z0-9_]+>")
 ORIGIN = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com(?::22)?/)"
