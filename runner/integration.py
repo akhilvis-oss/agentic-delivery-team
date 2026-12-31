@@ -14,11 +14,13 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 import urllib.error
 import urllib.request
 import urllib.parse
 
 TIERS = ["light", "standard", "domain-critical", "control-critical"]
+CHECK_OUTPUT_LIMIT = 4096
 RELEASE_PATHS = ["changelog*", "*/changelog*", "releases/*", "*/releases/*",
                  "*release-notes*", "*release_notes*"]
 REASONS = {
@@ -51,6 +53,13 @@ class DraftRefused(RuntimeError):
 
 class OwnerMergeRequired(RuntimeError):
     """GitHub definitively refused repository auto-merge; no write occurred."""
+
+
+class CheckFailure(NamedTuple):
+    name: str
+    link: str
+    output: str = ""
+    correctable: bool = False
 
 
 def smoke_notice(client, cfg, head):
@@ -126,7 +135,8 @@ def client_for(core, cfg, config=None):
         def write_allowed(self, method, path):
             return super().write_allowed(method, path) or (
                 method == "POST" and bool(re.fullmatch(r"/pulls(?:/[1-9]\d*/reviews)?", path))) or (
-                method == "PUT" and bool(re.fullmatch(r"/pulls/[1-9]\d*/merge", path)))
+                method == "PUT" and bool(re.fullmatch(r"/pulls/[1-9]\d*/merge", path))) or (
+                integration_enabled and method == "PATCH" and bool(re.fullmatch(r"/pulls/[1-9]\d*", path)))
 
         def enable_auto_merge(self, pr):
             return self.auto_merge(pr, True)
@@ -170,13 +180,24 @@ def client_for(core, cfg, config=None):
             except (OSError, ValueError):
                 raise core.Uncertain("Auto-merge outcome unknown") from None
 
-        def push(self, runner, config, head):
+        def push(self, runner, config, head, *, previous_head=None):
             self.ensure_actor()
             # Never use origin, a credential helper, user config, hooks or the
             # source repository's executable config for an authenticated push.
             # The independent disposable copy has no remote or includes.
             with tempfile.TemporaryDirectory(prefix="delivery-", dir=config["state_dir"]) as scratch:
                 checkout = runner.verification_copy(config, head, Path(scratch))
+                ref = "refs/heads/" + config["branch"]
+                lease = []
+                if previous_head is not None:
+                    # A lease closes the race with other pushes (including a
+                    # deletion or rewind). It may only publish a fast-forward.
+                    if head == previous_head:
+                        raise ValueError("Correction must have a new head")
+                    runner.trusted_git({**config, "worktree": str(checkout), "agent": {}},
+                                       "merge-base", "--is-ancestor", previous_head, head,
+                                       extra_env={"GIT_NO_REPLACE_OBJECTS": "1"})
+                    lease = ["--force-with-lease=" + ref + ":" + previous_head]
                 env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "LANG"}}
                 auth = base64.b64encode(("x-access-token:" + self.token).encode()).decode()
                 env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -188,8 +209,8 @@ def client_for(core, cfg, config=None):
                     subprocess.run(
                         ["git", "-C", str(checkout), "-c", "credential.helper=",
                          "-c", "core.hooksPath=" + os.devnull, "-c", "http.followRedirects=false",
-                         "push", "--porcelain", "https://github.com/" + cfg["repository"] + ".git",
-                         head + ":refs/heads/" + config["branch"]],
+                         "push", "--porcelain", *lease, "https://github.com/" + cfg["repository"] + ".git",
+                         head + ":" + ref],
                         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=120)
                 except (OSError, subprocess.SubprocessError):
                     self.invalidate_app_token()
@@ -466,8 +487,9 @@ def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
 
 
 def snapshot(pr):
-    return (pr["head"]["sha"], pr["base"]["sha"], pr["base"]["ref"], pr.get("body"),
-            pr["state"], pr.get("updated_at"), pr.get("changed_files"))
+    return {"head": pr["head"]["sha"], "body": pr.get("body"), "base": pr["base"].get("sha"),
+            "state": pr["state"], "title": pr.get("title"), "draft": pr.get("draft"),
+            "auto_merge": pr.get("auto_merge"), "updated": pr.get("updated_at"), "changed_files": pr.get("changed_files")}
 
 
 def release_work(runner, config, job, opts):
@@ -480,14 +502,19 @@ def release_work(runner, config, job, opts):
         for path in paths if path for pattern in RELEASE_PATHS + opts.get("release_paths", []))
 
 
-def bound_pr(client, cfg, config, job, delivery):
+def bound_pr(client, cfg, config, job, delivery, *, expected=None):
     pr = client.request("GET", f"/pulls/{delivery['pr']}")
-    if (pr["head"]["sha"] != job["reviewed_head"]
+    actual = snapshot(pr)
+    if expected is not None and pr.get("merged"):
+        raise ValueError("PR merged")
+    expected = expected or {"head": job["reviewed_head"], "body": delivery["body"]}
+    if (pr["number"] != delivery["pr"]
+            or delivery.get("node_id") is not None and pr.get("node_id") != delivery["node_id"]
+            or any(actual[k] != v for k, v in expected.items())
             or pr["head"]["ref"] != config["branch"]
             or pr["head"]["repo"]["full_name"] != cfg["repository"]
             or pr["base"]["repo"]["full_name"] != cfg["repository"]
-            or pr["base"]["ref"] != cfg.get("base_branch", "main")
-            or pr.get("body") != delivery["body"]):
+            or pr["base"]["ref"] != cfg.get("base_branch", "main")):
         raise ValueError("PR binding changed")
     return pr
 
@@ -520,12 +547,13 @@ def category(client, cfg, pr, gate):
     return errors, receipt["minimum_tier"]
 
 
-def merge_evidence(core, cfg, client, pr, opts, job):
-    gate = core.trusted_gate(cfg, client, pr, strict_snapshot=True)
-    if gate == "fail":
-        return "required_check_failed"
-    if gate != "pass":
-        return "pending"
+def check_link(cfg, pr, check_id):
+    return (f"https://github.com/{cfg['repository']}/pull/{pr['number']}"
+            f"/checks?check_run_id={check_id}")
+
+
+def required_test(core, cfg, client, pr, opts):
+    head, name = pr["head"]["sha"], opts.get("checks_name", "checks")
     runs = []
     # Use complete, paginated collections; unknown or duplicate identities stop.
     for page in range(1, 1001):
@@ -538,30 +566,68 @@ def merge_evidence(core, cfg, client, pr, opts, job):
     # Only trusted Actions checks from the configured workflow count. A matching
     # check name from an App or another workflow cannot authorize a merge.
     workflow_path = opts.get("checks_workflow", ".github/workflows/ci.yml")
-    workflow = client.request("GET", "/actions/workflows/" + urllib.parse.quote(Path(workflow_path).name))
-    checks = []
-    for check in runs:
-        if check["name"] != opts.get("checks_name", "checks"):
-            continue
-        match = re.fullmatch(re.escape("https://github.com/" + cfg["repository"])
-                             + r"/actions/runs/([1-9]\d*)/job/[1-9]\d*", check.get("details_url", ""))
-        if not match or check.get("app", {}).get("slug") != "github-actions":
+    endpoint = "/actions/workflows/" + urllib.parse.quote(Path(workflow_path).name)
+    workflow = client.request("GET", endpoint)
+    if workflow["path"] != workflow_path:
+        return "merge_conditions_missing"
+
+    def matches(run):
+        return (run["workflow_id"] == workflow["id"] and run["event"] == "pull_request"
+                and run["head_sha"] == head and any(p["number"] == pr["number"] and p["head"]["sha"] == head
+                                                   for p in run.get("pull_requests", [])))
+
+    prefix = f"https://github.com/{cfg['repository']}/actions/runs/"
+    checks = [row for row in runs if row["name"] == name]
+    # Other jobs can identify the run even if the configured test never started.
+    candidates = {}
+    for check in checks or runs:
+        match = re.fullmatch(re.escape(prefix) + r"([1-9]\d*)/job/[1-9]\d*", check.get("details_url") or "")
+        if (match and check.get("app", {}).get("slug") == "github-actions"
+                and type(check["id"]) is int and check["id"] > 0 and check.get("head_sha") == head):
+            run = client.request("GET", "/actions/runs/" + match[1])
+            if matches(run):
+                candidates[int(match[1])] = run
+                continue
+        if checks:
             return "merge_conditions_missing"
-        run = client.request("GET", "/actions/runs/" + match[1])
-        if (workflow["path"] != workflow_path or run["workflow_id"] != workflow["id"]
-                or run["event"] != "pull_request" or run["head_sha"] != pr["head"]["sha"]
-                or check.get("head_sha") != pr["head"]["sha"]
-                or not any(p["number"] == pr["number"] and p["head"]["sha"] == pr["head"]["sha"]
-                           for p in run.get("pull_requests", []))):
-            return "merge_conditions_missing"
-        checks.append(check)
     if not checks:
+        if not candidates:
+            # A cancelled workflow may have produced no jobs at all.
+            try:
+                result = client.request("GET", f"{endpoint}/runs?event=pull_request&head_sha={head}&per_page=100")
+            except core.Unavailable:
+                return "pending"
+            candidates = {r["id"]: r for r in result["workflow_runs"] if matches(r)}
+        latest = max(candidates, default=None)
+        if type(latest) is int and latest > 0 and candidates[latest].get("status") == "completed":
+            return CheckFailure(name, prefix + str(latest))
         return "pending"
     latest = max(checks, key=lambda r: r["id"])
     if latest["status"] != "completed":
         return "pending"
-    if latest["conclusion"] != "success":
-        return "required_check_failed"
+    if latest.get("conclusion") == "success":
+        return "pass"
+    failed = latest.get("conclusion") == "failure"
+    output = latest.get("output") if failed else None
+    text = "\n".join(output[k][:CHECK_OUTPUT_LIMIT] for k in ("title", "summary", "text")
+                     if isinstance(output.get(k), str) and output[k]) if isinstance(output, dict) else ""
+    return CheckFailure(name, check_link(cfg, pr, latest["id"]), text[:CHECK_OUTPUT_LIMIT], failed)
+
+
+def merge_evidence(core, cfg, client, pr, opts, job, owner_only=False):
+    tests = required_test(core, cfg, client, pr, opts)
+    failure = {}
+    gate = core.trusted_gate(cfg, client, pr, strict_snapshot=True, failure=failure)
+    if gate == "fail" and not (isinstance(tests, CheckFailure) and not tests.correctable):
+        return CheckFailure("review-gate", check_link(cfg, pr, failure["id"]))
+    if tests != "pass":
+        return tests
+    if gate != "pass":
+        if owner_only:
+            return "merge_conditions_missing" if job["integration"].get("test_correction") else "owner_merge_required"
+        return "pending"
+    if owner_only:
+        return "pass"
     reviews = client.pages(f"/pulls/{pr['number']}/reviews")
     comments = client.comments(pr["number"])
     if any(r.get("state") in {"CHANGES_REQUESTED", "PENDING"} for r in reviews):
@@ -587,7 +653,8 @@ def merge_evidence(core, cfg, client, pr, opts, job):
                    and (r.get("body") or "").startswith("Second review: PASS\n")
                    and ("Provider: " + second["provider"]) in r["body"] for r in reviews):
             return "pending"
-    if pr.get("draft") or pr.get("mergeable") is not True or pr.get("mergeable_state") not in {"clean", "unstable"}:
+    if (pr.get("draft") or pr.get("mergeable") is not True
+            or pr.get("mergeable_state") not in {"clean", "unstable"}):
         return "pending"
     return "pass"
 
@@ -616,6 +683,34 @@ def disable_withdrawn_merge(runner, config, path, job, client=None):
     runner.save(path, job)
 
 
+def authorize_delivery(core, client, config, job, *, correction=False):
+    # Publication and PR corrections require online admission.
+    try:
+        if (job.get("lifecycle_unsynced")
+                or core.admit_phase(config["lifecycle_config"], job) is not True):
+            raise EvidenceMissing("Current lifecycle authorization unavailable")
+        issue = client.issue(job["github_number"])
+    except (ValueError, core.Unavailable):
+        raise EvidenceMissing("Current lifecycle authorization unavailable") from None
+    allowed = {"pr-open"} if correction else {"in-review", "pr-open"}
+    if not job["integration"].get("pr"):
+        allowed = {"in-review"}
+    if (issue.get("state") != "open" or issue.get("body") != job["assignment"]["task_text"]
+            or core.state(issue) not in allowed):
+        raise EvidenceMissing("Current lifecycle authorization changed")
+    return core.state(issue)
+
+
+def check_correction_dispatch(runner, cfg, config, job):
+    delivery = job["integration"]
+    if runner.digest(options(config)) != delivery.get("options_sha256"):
+        raise EvidenceMissing("Delivery settings changed")
+    core = runner.lifecycle_api()
+    client = client_for(core, cfg, config)
+    authorize_delivery(core, client, config, job, correction=True)
+    bound_pr(client, cfg, config, job, delivery, expected=delivery["test_correction"]["source"])
+
+
 def advance(runner, config, path, job, client=None):
     if job.get("delivery_retired"):
         return
@@ -635,6 +730,7 @@ def advance(runner, config, path, job, client=None):
     delivery = job.setdefault("integration", {"stage": "new", "draft_pending": True})
     if delivery["stage"] in {"merged", "owner", "blocked"}:
         return
+    correction = delivery.get("test_correction")
     core = runner.lifecycle_api()
     try:
         cfg = core.load_config(config["lifecycle_config"])
@@ -669,21 +765,23 @@ def advance(runner, config, path, job, client=None):
             # delivery authorization below still fails closed on unavailable reads.
             return False
 
+    def cancel_auto_merge():
+        if delivery.get("disable_attempted"):
+            return False
+        delivery["disable_attempted"] = True
+        persist()
+        try:
+            return client.disable_auto_merge({"node_id": delivery["node_id"]}) is True
+        except Exception:
+            return False
+
     def stop(reason, owner=False):
         if is_withdrawn():
             runner.withdrawal_stop(config, path, job, client)
             return
         if (delivery.get("stage") == "auto_merge_enabled" or delivery.get("intent") == "auto_merge"):
-            if delivery.get("disable_attempted"):
+            if not cancel_auto_merge():
                 reason, owner = "auto_merge_disable_uncertain", True
-            else:
-                delivery["disable_attempted"] = True
-                persist()
-                try:
-                    if client.disable_auto_merge({"node_id": delivery["node_id"]}) is not True:
-                        raise core.Uncertain("Auto-merge cancellation unconfirmed")
-                except Exception:
-                    reason, owner = "auto_merge_disable_uncertain", True
         delivery.update(stage="owner" if owner else "blocked", reason=reason,
                         smoke_reporting=opts.get("smoke_reporting", False))
         job.update(status="needs_owner" if owner else "blocked", blocked_reason={
@@ -699,20 +797,7 @@ def advance(runner, config, path, job, client=None):
             runner.save(path, job)
 
     def authorize():
-        # Delivery cannot use the worker's offline admission allowance. Recheck
-        # on recovery, pending-check polls and immediately before each write.
-        try:
-            if (job.get("lifecycle_unsynced")
-                    or core.admit_phase(config["lifecycle_config"], job) is not True):
-                raise EvidenceMissing("Current lifecycle authorization unavailable")
-            issue = client.issue(job["github_number"])
-        except (ValueError, core.Unavailable):
-            raise EvidenceMissing("Current lifecycle authorization unavailable") from None
-        allowed = {"in-review", "pr-open"} if delivery.get("pr") else {"in-review"}
-        if (issue.get("state") != "open"
-                or issue.get("body") != job["assignment"]["task_text"]
-                or core.state(issue) not in allowed):
-            raise EvidenceMissing("Current lifecycle authorization changed")
+        return authorize_delivery(core, client, config, job, correction=bool(correction))
 
     def write(label, operation):
         if label != "merge_record":
@@ -724,6 +809,43 @@ def advance(runner, config, path, job, client=None):
         value = operation()
         delivery.pop("intent")
         return value
+
+    def read_pr(expected=None):
+        return bound_pr(client, cfg, config, job, delivery, expected=expected)
+
+    def failed_check(failure, pr, allow_correction):
+        auto = delivery["stage"] == "auto_merge_enabled"
+        delivery["check_failure"] = {"name": failure.name, "link": failure.link}
+        if (not allow_correction or not failure.correctable or correction or pr.get("auto_merge") and not auto
+                or job["round"] >= runner.max_attempts(config, job["assignment"], cfg)):
+            stop("required_check_failed", True)
+            return
+        fresh = read_pr(snapshot(pr))
+        if authorize() != "pr-open":
+            # Only the workflow can open the issue for correction.
+            if auto:
+                stop("required_check_failed", True)
+            else:
+                delivery.pop("check_failure")
+            return
+        if auto:
+            if not cancel_auto_merge():
+                stop("auto_merge_disable_uncertain", True)
+                return
+            delivery["stage"] = "checking"
+            delivery.pop("disable_attempted")
+            expected = {**snapshot(pr), "auto_merge": None}
+            expected.pop("updated")
+            fresh = read_pr(expected)
+        # Consume the retry and queue the next round in one durable write.
+        delivery.update(stage="new", draft_pending=True, test_correction={
+            "round": job["round"] + 1, "source": snapshot(fresh),
+            "check": {**delivery.pop("check_failure"), "output": failure.output},
+        })
+        for field in ("worker", "review", "reviewed_head", "review_session", "disagreement"):
+            job.pop(field, None)
+        job["status"] = "queued"
+        persist()
 
     try:
         if is_withdrawn():
@@ -737,7 +859,9 @@ def advance(runner, config, path, job, client=None):
         if second and second["actor"] in {cfg["actors"]["runner"], cfg["actors"]["owner"]}:
             stop("merge_conditions_missing", True)
             return
-        if delivery.get("intent"):
+        intent = delivery.get("intent")
+        if intent and not (correction and (delivery["stage"], intent) in {
+                ("receipted", "edit_pr"), ("correction_edited", "push")}):
             stop("publication_uncertain")
             return
         policy_hash = runner.digest(opts)
@@ -747,11 +871,18 @@ def advance(runner, config, path, job, client=None):
         if delivery.get("options_sha256") != policy_hash:
             stop("merge_conditions_missing", True)
             return
-        if not delivery.get("pr"):
+        if not delivery.get("pr") or (correction and delivery["stage"] in {"new", "receipted", "correction_edited"}):
             authorize()
+        if correction and job["reviewed_head"] == correction["source"]["head"]:
+            delivery["check_failure"] = {key: correction["check"][key] for key in ("name", "link")}
+            stop("required_check_failed", True)
+            return
         if delivery["stage"] == "new" and (delivery.get("draft_pending") or "draft" in delivery):
             # A recovered pre-push draft can outlive its target's gate policy.
-            saved, _ = draft(runner, config, job, cfg, opts, client,
+            if correction:
+                read_pr(correction["source"])
+            draft_opts = {**opts, "declared_tier": delivery.get("chosen_tier", opts["declared_tier"])}
+            saved, _ = draft(runner, config, job, cfg, draft_opts, client,
                              "https://github.com/" + cfg["repository"] + "/issues/"
                              + str(job["github_number"]) + "#issuecomment-1")
             delivery.update(draft=saved, chosen_tier=saved["chosen_tier"])
@@ -759,13 +890,13 @@ def advance(runner, config, path, job, client=None):
             persist()
         opts = {**opts, "declared_tier": delivery.get("chosen_tier", opts["declared_tier"])}
         legacy_criteria = None
-        if delivery["stage"] == "new":
+        if delivery["stage"] == "new" and not correction:
             if "draft" not in delivery:
                 legacy_criteria = criteria(job["assignment"]["task_text"])
             write("push", lambda: client.push(runner, config, job["head_commit"]))
             delivery["stage"] = "pushed"
             persist()
-        if delivery["stage"] == "pushed":
+        if delivery["stage"] == "pushed" or (correction and delivery["stage"] == "new"):
             receipt = runner.public_receipt(runner.read(
                 Path(config["state_dir"]) / "receipts" / (job["id"] + ".json")))
             posted = write("receipt", lambda: client.request(
@@ -781,14 +912,54 @@ def advance(runner, config, path, job, client=None):
             # Persist body before creating; never regenerate from mutable config.
             delivery["stage"] = "receipted"
             persist()
+        if correction:
+            source = correction["source"]
+
+            def edit_pr():
+                # GitHub has no conditional PATCH. Read again immediately before the edit.
+                read_pr(source)
+                payload = {"body": delivery["body"]}
+                pr = read_pr(source)
+                client.request("PATCH", f"/pulls/{pr['number']}", payload)
+
+            def push_correction():
+                read_pr(correction["edited"])
+                client.push(runner, config, job["head_commit"], previous_head=source["head"])
+
+            # Confirm an interrupted write exactly like a new one, without replaying it.
+            for stage, label, operation in (("receipted", "edit_pr", edit_pr),
+                                            ("correction_edited", "push", push_correction)):
+                if delivery["stage"] != stage:
+                    continue
+                if not delivery.get("intent"):
+                    write(label, operation)
+                try:
+                    expected = {**source, "body": delivery["body"]}
+                    expected.pop("updated")
+                    if label == "push":
+                        expected["head"] = job["reviewed_head"]
+                        expected.pop("changed_files")
+                    confirmed = read_pr(expected)
+                except ValueError:
+                    if delivery.get("intent"):
+                        raise core.Uncertain("Unconfirmed correction") from None
+                    raise
+                delivery.pop("intent", None)
+                if label == "edit_pr":
+                    correction["edited"] = snapshot(confirmed)
+                delivery["stage"] = "created" if label == "push" else "correction_edited"
+                persist()
         if delivery["stage"] == "receipted":
             pr = write("create_pr", lambda: client.request("POST", "/pulls", {
                 "title": f"Implement approved story #{job['github_number']}",
                 "head": config["branch"], "base": cfg.get("base_branch", "main"), "body": delivery["body"]}))
             delivery.update(pr=pr["number"], node_id=pr["node_id"], stage="created")
             persist()
-        pr = bound_pr(client, cfg, config, job, delivery)
+        pr = read_pr()
         if pr.get("merged"):
+            if correction and correction.get("passed_head") != job["reviewed_head"]:
+                stop("merge_conditions_missing", True)
+                return
             delivery["stage"] = "merged"
             persist()
             return
@@ -804,36 +975,42 @@ def advance(runner, config, path, job, client=None):
                         + "\nReceipt: " + delivery["receipt_url"]}))
             delivery["stage"] = "checking"
             persist()
-            pr = bound_pr(client, cfg, config, job, delivery)
+            pr = read_pr()
+        owner_only = opts["declared_tier"] == "control-critical" or release_work(runner, config, job, opts)
         gate = load_gate()
-        errors, minimum = category(client, cfg, pr, gate)
-        if TIERS.index(minimum) > TIERS.index(opts["declared_tier"]):
-            stop("gate_category_higher", True)
-            return
-        if opts["declared_tier"] == "control-critical" or release_work(runner, config, job, opts):
-            stop("owner_merge_required", True)
-            return
-        if errors:
-            stop("merge_conditions_missing", True)
-            return
-        evidence = merge_evidence(core, cfg, client, pr, opts, job)
-        if evidence == "pending":
-            if delivery["stage"] == "auto_merge_enabled":
+        for attempt in range(2):
+            fresh = pr if not attempt else read_pr(snapshot(pr))
+            if fresh.get("merged") or fresh["state"] != "open":
+                raise ValueError("PR no longer open")
+            evidence = merge_evidence(core, cfg, client, fresh, opts, job, owner_only)
+            if not attempt:
+                errors, minimum = category(client, cfg, fresh, gate)
+                if TIERS.index(minimum) > TIERS.index(opts["declared_tier"]):
+                    if isinstance(evidence, CheckFailure):
+                        delivery["check_failure"] = {"name": evidence.name, "link": evidence.link}
+                    stop("gate_category_higher", True)
+                    return
+            if isinstance(evidence, CheckFailure):
+                failed_check(evidence, fresh, allow_correction=owner_only or not errors)
+                return
+            if errors and not owner_only or evidence == "pending" and delivery["stage"] == "auto_merge_enabled":
                 stop("merge_conditions_missing", True)
                 return
-            persist()
-            return
-        if evidence != "pass":
-            stop(evidence, evidence == "merge_conditions_missing")
-            return
-        fresh = bound_pr(client, cfg, config, job, delivery)
-        if snapshot(fresh) != snapshot(pr):
-            stop("stale_head", True)
-            return
-        # Final complete recheck on the same snapshot; a new push/body requires
-        # new evidence. GitHub branch protection remains the atomic merge guard.
-        if merge_evidence(core, cfg, client, fresh, opts, job) != "pass":
-            stop("merge_conditions_missing", True)
+            if evidence == "pending":
+                return
+            if evidence != "pass":
+                stop(evidence, evidence in {"merge_conditions_missing", "owner_merge_required"})
+                return
+        if correction:
+            read_pr(snapshot(fresh))
+            sync = config.get("_lifecycle_sync_job") or core.sync_job
+            sync(config["lifecycle_config"], job, None, job["reviewed_head"])
+            if job.get("lifecycle_unsynced"):
+                return
+            correction["passed_head"] = job["reviewed_head"]
+            authorize()
+        if owner_only:
+            stop("owner_merge_required", True)
             return
         if delivery["stage"] == "auto_merge_enabled":
             return
@@ -851,11 +1028,18 @@ def advance(runner, config, path, job, client=None):
         delivery["stage"] = "auto_merge_enabled" if enabled else "direct_merge_recheck"
         persist()
         if not enabled:
-            final = bound_pr(client, cfg, config, job, delivery)
+            final = read_pr()
             errors, minimum = category(client, cfg, final, gate)
-            if (snapshot(final) != snapshot(fresh) or errors
-                    or minimum == "control-critical"
-                    or merge_evidence(core, cfg, client, final, opts, job) != "pass"):
+            if snapshot(final) != snapshot(fresh) or errors or minimum == "control-critical":
+                stop("merge_conditions_missing", True)
+                return
+            evidence = merge_evidence(core, cfg, client, final, opts, job)
+            if isinstance(evidence, CheckFailure):
+                if evidence.correctable:
+                    failed_check(evidence, final, allow_correction=True)
+                    return
+                delivery["check_failure"] = {"name": evidence.name, "link": evidence.link}
+            if evidence != "pass":
                 stop("merge_conditions_missing", True)
                 return
             merged = write("direct_merge", lambda: client.request(

@@ -70,10 +70,10 @@ class _PollPullRequestReads:
     def pages(self, path):
         return self.resolve().pages(path)
 
-    def sync_job(self, config_path, job):
+    def sync_job(self, config_path, job, client=None, checked_head=None):
         # Keep the service's client and exception classes even when the runner
         # otherwise loads its own copy of the lifecycle module.
-        core.sync_job(config_path, job, pr_client=self)
+        core.sync_job(config_path, job, client, checked_head, pr_client=self)
 
 
 def load_job_config(runner, path, pr_client):
@@ -1246,6 +1246,23 @@ def waiting_lines(cfg):
     return sorted(lines)
 
 
+def admitted_claim(cfg, claim, job, issue, history):
+    dispatch = next((r for r in reversed(history) if r["to"] == "dispatched"), None)
+    if not dispatch or dispatch["job"] != claim["job"]:
+        return False
+    current = core.state(issue)
+    if claim["stage"] == "dispatched":
+        return current == "dispatched"
+    delivery = job.get("integration", {})
+    if not delivery.get("test_correction"):
+        return current in core.ACTIVE_STATES
+    binding = job["assignment"]["lifecycle"]
+    return (current == "pr-open" and delivery.get("pr") and delivery["stage"] == "new"
+            and core.runner_dispatch(cfg, dispatch) == (job["id"], claim["issue"], claim["event"])
+            and binding == dict(issue=claim["issue"], event=claim["event"], primary=claim["primary"])
+            and job["assignment"]["task_text"] == claim["task"])
+
+
 def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None, pr_client=None):
     """Apply AC-7 to changes observed by the scan or later admission reads."""
     if claim["stage"] != "enqueued" or not claim.get("config"):
@@ -1265,7 +1282,6 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None, pr_cli
     if withdraw_claim(cfg, client, claim_path, claim, fresh, pr_client=pr_client):
         return True
     history = core.decision_records(cfg, client, fresh, pr_client=pr_client) if history is None else history
-    dispatches = [r for r in history if r["to"] == "dispatched"]
     events = client.events(claim["issue"])
     _, latest = core.canonical_state(cfg, events)
     draft = core.owner_draft_event(cfg, events)
@@ -1273,12 +1289,10 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None, pr_cli
             and withdraw_claim(cfg, client, claim_path, claim, client.issue(claim["issue"]),
                                pr_client=pr_client)):
         return True
-    running = {"dispatched", "in-progress", "committed", "in-review", "changes-requested"}
-    owner_action = (core.state(fresh) not in running
-                    or latest is not None and int(latest["id"]) > claim["event"]
+    owner_action = (latest is not None and int(latest["id"]) > claim["event"]
                     and latest.get("actor", {}).get("login") == cfg["actors"]["owner"])
     local = (fresh["state"] != "open" or owner_action or not core.can_start(fresh, history)
-             or not dispatches or dispatches[-1]["job"] != claim["job"])
+             or not admitted_claim(cfg, claim, job, fresh, history))
     changed = (fresh.get("body") or "") != claim["task"]
     if not local and not changed:
         return False
@@ -1574,28 +1588,29 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                                         history=evidence if not finished else None,
                                         pr_client=pr_client):
                     finished = not core.can_start(issue)
+                job_path = root / "jobs" / claim["job"] / "runner-state" / "tasks" / (claim["job"] + ".json")
                 if finished:
                     claim["stage"] = "finished"
                     claim.pop("waiting", None)
-                    completed_path = (root / "jobs" / claim["job"] / "runner-state"
-                                      / "tasks" / (claim["job"] + ".json"))
-                    if completed_path.exists():
-                        claim["head"] = core.read(completed_path).get("head_commit")
+                    if job_path.exists():
+                        claim["head"] = core.read(job_path).get("head_commit")
                     core.save(path, claim)
+                elif (run_jobs and claim.get("config") and (
+                        claim["stage"] == "finished" and not claim.get("error")
+                        or claim.get("error") == "admission_changed_requires_reconciliation")):
+                    saved = core.read(job_path)
+                    # A late check failure can queue work after the service finished.
+                    if (saved["status"] in {"queued", "waiting_system"}
+                            and saved.get("integration", {}).get("test_correction")
+                            and admitted_claim(cfg, claim, saved, issue, evidence)):
+                        claim.update(stage="enqueued")
+                        claim.pop("error", None)
+                        core.save(path, claim)
+                    elif (claim["stage"] == "finished" and not saved.get("retry_local_end")
+                          and not saved.get("delivery_retired") and (saved.get("stop_saving")
+                          or saved["status"] == "ready_for_integration" or saved["status"].startswith("running_"))):
+                        runner.run_once(load_job_config(runner, claim["config"], pr_client), task_id=claim["job"])
                 if claim["stage"] == "finished":
-                    # Unexpected stops permanently end runner work, but still
-                    # use the normal evidence-bound cleanup below.
-                    if (claim.get("error") not in {"unexpected_error", "workflow_record_conflict"}
-                            and not finished and run_jobs and claim.get("config")):
-                        completed_config = load_job_config(runner, claim["config"], pr_client)
-                        completed_job = runner.read(
-                            Path(completed_config["state_dir"]) / "tasks" / (claim["job"] + ".json")
-                        )
-                        if (not completed_job.get("retry_local_end")
-                                and not completed_job.get("delivery_retired") and (completed_job.get("stop_saving")
-                                or completed_job["status"] == "ready_for_integration"
-                                or runner.integration_api().options(completed_config))):
-                            runner.run_once(completed_config, task_id=claim["job"])
                     events = client.events(claim["issue"])
                     canonical, _ = core.canonical_state(cfg, events)
                     if canonical == core.state(issue):
@@ -1606,12 +1621,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     continue
                 if claim["stage"] == "enqueued":
                     recovery_config = load_job_config(runner, claim["config"], pr_client)
-                    recovery_path = (
-                        Path(recovery_config["state_dir"])
-                        / "tasks"
-                        / (claim["job"] + ".json")
-                    )
-                    previous = runner.read(recovery_path)
+                    previous = runner.read(job_path)
                     if previous.get("delivery_retired"):
                         claim.update(stage="finished", head=previous.get("head_commit"))
                         core.save(path, claim)
@@ -1623,8 +1633,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                             if not run_jobs:
                                 continue
                             runner.run_once(recovery_config, task_id=claim["job"])
-                            previous = runner.read(recovery_path)
-                            if previous.get("stop_saving") or previous["status"] == "ready_for_integration":
+                            previous = runner.read(job_path)
+                            if previous.get("stop_saving") or previous["status"] in {"ready_for_integration", "queued"}:
                                 continue
                         claim.update(stage="finished", head=previous.get("head_commit"))
                         if previous.get("readiness_stopped"):
@@ -1725,26 +1735,11 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         continue
                 if claim["stage"] in {"dispatched", "enqueued"}:
                     remote_records = core.decision_records(cfg, client, fresh, pr_client=pr_client)
-                    dispatches = [r for r in remote_records if r["to"] == "dispatched"]
                     if cancel_waiting_claim(cfg, client, claim, fresh=fresh, history=remote_records,
                                             pr_client=pr_client):
                         continue
-                    if (
-                        core.state(fresh)
-                        not in (
-                            {"dispatched"}
-                            if claim["stage"] == "dispatched"
-                            else {
-                                "dispatched",
-                                "in-progress",
-                                "committed",
-                                "in-review",
-                                "changes-requested",
-                            }
-                        )
-                        or not dispatches
-                        or dispatches[-1]["job"] != claim["job"]
-                    ):
+                    job = previous if claim["stage"] == "enqueued" else None
+                    if not admitted_claim(cfg, claim, job, fresh, remote_records):
                         claim.update(
                             stage="suspended",
                             error="admission_changed_requires_reconciliation",
@@ -1778,9 +1773,6 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     config_path = job_root / "config.json"
                     core.save(config_path, template)
                     run_config = load_job_config(runner, config_path, pr_client)
-                    job_path = (
-                        Path(run_config["state_dir"]) / "tasks" / (claim["job"] + ".json")
-                    )
                     binding = dict(
                         issue=claim["issue"], event=claim["event"], primary=claim["primary"]
                     )
@@ -1814,10 +1806,11 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 if run_jobs and claim["stage"] == "enqueued":
                     run_config = load_job_config(runner, claim["config"], pr_client)
                     run_config["_service_retry_clock"] = clock
-                    runner.run_once(run_config)
-                    job = runner.read(
-                        Path(run_config["state_dir"]) / "tasks" / (claim["job"] + ".json")
-                    )
+                    if core.state(fresh) == "pr-open":
+                        runner.run_once(run_config, task_id=claim["job"])
+                    else:
+                        runner.run_once(run_config)
+                    job = runner.read(job_path)
                     if job["status"] in runner.TERMINAL:
                         claim.update(stage="finished", head=job.get("head_commit"))
                         if job.get("readiness_stopped"):
