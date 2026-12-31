@@ -1335,6 +1335,12 @@ def tool_wait(cfg, runner, template):
                 return "test"
     if any("{worktree}" in config["agent"][key][0] for key in ("command", "version_command")):
         return None
+    if reviewer := runner.reviewer_settings(config):
+        agent = reviewer["agent"]
+        if any("worktree" in runner.template_fields(arg)
+               for arg in [agent["command"][0], *agent["version_command"]]):
+            # Keep the worker preflight, leaving the reviewer check to the runner.
+            config.pop("reviewer_agent")
     with tempfile.TemporaryDirectory(dir=cfg["state_dir"]) as state:
         config["state_dir"] = state
         try:
@@ -1342,7 +1348,11 @@ def tool_wait(cfg, runner, template):
         except runner.CommandUnavailable:
             return "agent"
         except runner.Blocked as exc:
-            if getattr(exc, "blocked_reason", None) == runner.block_reason("agent_compatibility"):
+            if getattr(exc, "blocked_reason", None) in (
+                runner.block_reason("agent_compatibility"),
+                runner.block_reason("worker_compatibility"),
+                runner.block_reason("reviewer_compatibility"),
+            ):
                 return "version"
             raise
     return None

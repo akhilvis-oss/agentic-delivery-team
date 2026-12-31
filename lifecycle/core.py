@@ -956,11 +956,17 @@ def finding_notice(cfg, findings):
     return text
 
 
+AGENT_COMPATIBILITY_CAUSES = frozenset({
+    "Agent compatibility check failed.",
+    "Worker agent compatibility check failed.",
+    "Reviewer agent compatibility check failed.",
+})
+
+
 def prerequisite_cause(value):
     """Accept only the runner's fixed prerequisite diagnostics, never raw errors."""
-    if isinstance(value, str) and (value in {
+    if isinstance(value, str) and (value in AGENT_COMPATIBILITY_CAUSES or value in {
         "Configured command program unavailable or not executable.",
-        "Agent compatibility check failed.",
         "Assignment safety preflight failed.",
         "Runner required checks unavailable or failed.",
     } or re.fullmatch(r"Configured (?:command|version_command|required check [1-9][0-9]{0,5}) "
@@ -978,7 +984,7 @@ def notice_body(cfg, client, entry):
     cause = prerequisite_cause(context.get("prerequisite_cause"))
     if record.get("reason") == "prerequisite_failed" and cause:
         extra += cause + "\n\n"
-        if cause == "Agent compatibility check failed.":
+        if cause in AGENT_COMPATIBILITY_CAUSES:
             extra += ("The agent CLI's version check failed: the installed CLI may have changed, "
                       "or its version command didn't run. Compare it with the runner's pinned `version_pattern`.\n\n")
     if (record["kind"] == "review" and context.get("findings")

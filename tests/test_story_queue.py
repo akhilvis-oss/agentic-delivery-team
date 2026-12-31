@@ -148,6 +148,69 @@ def test_unrelated_runner_block_is_not_a_tool_wait(tmp_path, monkeypatch):
     assert not service.queue_waiting(cfg)
 
 
+@pytest.mark.parametrize('agent_key', ['agent', 'reviewer_agent'], ids=['worker', 'reviewer'])
+def test_role_version_wait_keeps_approval_and_retries(tmp_path, monkeypatch, agent_key):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, 'check_cli', REAL_CHECK_CLI)
+    settings = core.read(cfg['runner_config'])
+    tool = fake_agent(tmp_path, "print('fixture 1')")
+    settings['agent'] = dict(agent_config(tool), version_pattern='fixture 1')
+    settings['reviewer_agent'] = dict(settings['agent'], agent_home=str(tmp_path / 'reviewer-home'))
+    settings[agent_key]['version_pattern'] = 'fixture 2'
+    core.save(cfg['runner_config'], settings)
+
+    assert service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100) == []
+    claim, = claims(cfg)
+    assert core.state(hub.issues[1]) == 'approved' and not started(cfg)
+    assert service.queue_waiting(cfg) == {1: {'tool': 'version'}}
+    assert service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 200) == []
+    comment, = hub.comments_by_issue[2]
+    assert '#1: waiting for a tool. The agent version check failed.' in comment['body']
+    assert 'fixture 1' not in comment['body']
+
+    settings[agent_key]['version_pattern'] = 'fixture 1'
+    core.save(cfg['runner_config'], settings)
+    assert service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 300) == [claim['job']]
+    assert core.state(hub.issues[1]) == 'dispatched' and not service.queue_waiting(cfg)
+
+
+@pytest.mark.parametrize('key,index', [('command', 0), ('version_command', 0), ('version_command', 1)])
+def test_worktree_reviewer_is_deferred_but_worker_is_checked(tmp_path, monkeypatch, key, index):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, 'check_cli', REAL_CHECK_CLI)
+    settings = core.read(cfg['runner_config'])
+    tool = fake_agent(tmp_path, "import sys\nif sys.argv[-1] == '--version': print('fixture 1')")
+    settings['reviewer_agent'] = dict(agent_config(tool), version_pattern='fixture 1',
+                                      agent_home=str(tmp_path / 'reviewer-home'))
+    settings['reviewer_agent'][key][index] = '{worktree}/reviewer-tool'
+    settings['agent'] = dict(agent_config(str(tmp_path / 'missing-worker')), version_pattern='fixture 1')
+    core.save(cfg['runner_config'], settings)
+
+    assert service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100) == []
+    assert core.state(hub.issues[1]) == 'approved' and not started(cfg)
+    assert service.queue_waiting(cfg) == {1: {'tool': 'agent'}}
+
+    settings['agent'] = dict(agent_config(tool), version_pattern='fixture 1')
+    core.save(cfg['runner_config'], settings)
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 200)
+    assert started(cfg) == [1]
+    assert core.read(claims(cfg)[0]['config'])['reviewer_agent'] == settings['reviewer_agent']
+
+
+@pytest.mark.parametrize('pool_setting', ['pool_slot', 'phase_context'])
+def test_tool_wait_ignores_reviewer_settings_in_pool(tmp_path, monkeypatch, pool_setting):
+    cfg, _, runner = configured_service(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, 'check_cli', REAL_CHECK_CLI)
+    settings = core.read(cfg['runner_config'])
+    tool = fake_agent(tmp_path, "print('fixture 1')")
+    settings['agent'] = dict(agent_config(tool), version_pattern='fixture 1')
+    settings['reviewer_agent'] = None
+    settings[pool_setting] = 'fixture-slot' if pool_setting == 'pool_slot' else object()
+    Path(cfg['state_dir']).mkdir(mode=0o700, exist_ok=True)
+
+    assert service.tool_wait(cfg, runner, settings) is None
+
+
 def priority(hub, number, actor, *, remove=False):
     hub.counter += 1
     event = dict(id=hub.counter, event='unlabeled' if remove else 'labeled',
