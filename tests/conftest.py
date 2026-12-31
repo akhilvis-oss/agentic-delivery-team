@@ -1,8 +1,15 @@
-"""Clean up upgrade timers without loading lifecycle into unrelated tests."""
+"""Shared test fixtures."""
 
 import sys
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def clear_github_run_env(monkeypatch):
+    """Use GitHub run settings only when a test sets its own."""
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
 
 
 @pytest.fixture(autouse=True)
