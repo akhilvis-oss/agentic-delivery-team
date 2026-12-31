@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
 import urllib.error
 import urllib.request
@@ -486,6 +487,10 @@ def draft(runner, config, job, cfg, opts, client, receipt_url, *, saved=None):
     return saved, body
 
 
+# Seconds between reads while a pushed head isn't visible yet, 10 in all.
+PUSH_READ_DELAYS = (0.5, 0.5, 1, 1, 2, 2, 3)
+
+
 def snapshot(pr):
     return {"head": pr["head"]["sha"], "body": pr.get("body"), "base": pr["base"].get("sha"),
             "state": pr["state"], "title": pr.get("title"), "draft": pr.get("draft"),
@@ -929,6 +934,19 @@ def advance(runner, config, path, job, client=None):
                 read_pr(correction["edited"])
                 client.push(runner, config, job["head_commit"], previous_head=source["head"])
 
+            def confirm_push(expected):
+                # GitHub can show the old head for a moment after a push.
+                head = expected.pop("head")
+                for delay in (*PUSH_READ_DELAYS, None):
+                    pr = read_pr(expected)
+                    if pr["head"]["sha"] == head:
+                        return pr
+                    if pr["head"]["sha"] != source["head"]:
+                        raise ValueError("PR head changed")
+                    if delay is not None:
+                        time.sleep(delay)
+                raise core.Uncertain("Pushed head is not visible")
+
             # Confirm an interrupted write exactly like a new one, without replaying it.
             for stage, label, operation in (("receipted", "edit_pr", edit_pr),
                                             ("correction_edited", "push", push_correction)):
@@ -942,7 +960,7 @@ def advance(runner, config, path, job, client=None):
                     if label == "push":
                         expected["head"] = job["reviewed_head"]
                         expected.pop("changed_files")
-                    confirmed = read_pr(expected)
+                    confirmed = confirm_push(expected) if label == "push" else read_pr(expected)
                 except ValueError:
                     if delivery.get("intent"):
                         raise core.Uncertain("Unconfirmed correction") from None

@@ -617,7 +617,8 @@ builder works within the approved scope. The builder gets the check name, link,
 and up to 4,096 characters of available check output as private, untrusted data.
 The runner uses the normal local tests and independent review, then refreshes
 the evidence and pushes the corrected commit to the same PR with a lease on the
-previous head. The runner rechecks the PR immediately before replacing the
+previous head. GitHub can show the old head briefly after a push, so the runner
+reads the PR again for up to 10 seconds and never pushes twice. It rechecks the PR immediately before replacing the
 description. GitHub cannot condition that edit on the last read, so a concurrent
 edit can still be overwritten. Only fresh passing checks allow the runner to
 publish the corrected head's lifecycle review. That record must sync before

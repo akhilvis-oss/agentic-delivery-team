@@ -586,6 +586,7 @@ def test_required_failures_have_fixed_reasons_and_states(delivery, which):
 
 @pytest.fixture
 def check_correction(delivery, monkeypatch):
+    monkeypatch.setattr(integration.time, "sleep", lambda seconds: None)
     config, path, job, client = delivery
     client.issue_status = "pr-open"
     client.check_state = "failure"
@@ -1771,3 +1772,49 @@ def test_restart_at_each_saved_correction_stage(check_correction, monkeypatch, s
     assert runner.read(path)["integration"]["stage"] == "auto_merge_enabled"
     assert len(phases) == len(client.pushed) == len(client.reviews) == 2
     assert sum(w[0] == "PATCH" for w in client.writes) == 1
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("shown,reason", [
+    (["old"], None), (["old"] * 7, None), (["old"] * 50, "publication_uncertain"),
+    (["f" * 40], "stale_head"), (["old", "f" * 40], "stale_head"), (["old", "body"], "stale_head"),
+])
+def test_pushed_head_can_take_a_moment_to_show(check_correction, monkeypatch, shown, reason, interrupted):
+    config, path, job, client, phases = check_correction
+    advance((config, path, job, client))
+    client.check_state = "success"
+    old, push, request = job["head_commit"], client.push, client.request
+    waits, lagged = [], []
+    monkeypatch.setattr(integration.time, "sleep", waits.append)
+
+    def pushed(*args, **kwargs):
+        push(*args, **kwargs)
+        lagged.extend(shown)
+        if interrupted:
+            raise InterruptedCorrection
+
+    def read(method, endpoint, data=None):
+        pr = request(method, endpoint, data)
+        if (method, endpoint) == ("GET", "/pulls/9") and lagged:
+            value, pr = lagged.pop(0), deepcopy(pr)
+            pr["head"]["sha"] = old if value in {"old", "body"} else value
+            if value == "body":
+                pr["body"] += "\nOwner edit"
+        return pr
+
+    monkeypatch.setattr(client, "push", pushed)
+    monkeypatch.setattr(client, "request", read)
+    if interrupted:
+        with pytest.raises(InterruptedCorrection):
+            runner.run_once(config)
+    runner.run_once(config)
+    after = runner.read(path)
+    assert client.pushed == [old, after["head_commit"]] and len(phases) == 2
+    if reason is None:
+        assert after["integration"]["stage"] == "auto_merge_enabled"
+        assert len(waits) == len(shown) and len(client.reviews) == 2
+    else:
+        # A recovered write that can't be confirmed was already reported as uncertain.
+        assert after["integration"]["reason"] == ("publication_uncertain" if interrupted else reason)
+        assert sum(waits) == (10 if len(shown) > 7 else 0.5 * (len(shown) - 1)) and len(client.reviews) == 1
+        assert not any(w[0] in {"AUTO", "PUT"} for w in client.writes)
