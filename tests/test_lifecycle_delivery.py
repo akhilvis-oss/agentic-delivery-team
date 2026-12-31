@@ -436,6 +436,60 @@ def restart_poll(cfg, hub, at):
     return job
 
 
+def test_reopened_queued_story_recovers_and_releases_slot(tmp_path, monkeypatch):
+    from lifecycle import supervisor
+    from test_lifecycle_supervisor import pipe
+    from test_story_queue import add, close
+
+    cfg, hub, _, calls, _ = story(tmp_path, monkeypatch, enabled=True)
+    hub.issues[1]["body"] += "\n**Load:** heavy"
+    hub.event(1, "approved")
+    hub.approve()
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+    close(hub, 1)
+    assert restart_poll(cfg, hub, 200)["status"] == "queued"
+    assert newest_claim(cfg)["stage"] == "finished"
+    hub.issues[1].update(state="open", closed_at=None)
+    with pipe() as (fd, _):
+        worker = cfg["_supervisor"] = supervisor.Worker(fd, tmp_path / "places", 2, "")
+        with core.lock(worker.folder / "heavy-build-0.lock") as held:
+            assert held
+            service.poll(cfg, hub.client(), full_list=True, clock=lambda: 300)
+            assert not calls
+        service.poll(cfg, hub.client(), full_list=True, clock=lambda: 400)
+        assert [role for _, role in calls] == ["worker", "reviewer"]
+        hub.prs[9]["state"] = "closed"
+        add(hub, 2, hub.issues[1]["body"])
+        service.poll(cfg, hub.client(), full_list=True, run_jobs=False, clock=lambda: 500)
+        assert core.state(hub.issues[2]) == "dispatched"
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_finished_correction_withdrawal_saves_work_once(tmp_path, monkeypatch, waiting):
+    cfg, hub, runner, calls = open_runner_pr(tmp_path, monkeypatch)
+    job = restart_poll(cfg, hub, 200)
+    assert job["status"] == "queued"
+    if waiting:
+        def unavailable(*args):
+            raise runner.AgentExit("agent_usage_limit", retryable=True)
+
+        monkeypatch.setattr(runner, "execute", unavailable)
+        assert restart_poll(cfg, hub, 300)["status"] == "waiting_system"
+        claim = newest_claim(cfg)
+        claim["stage"] = "finished"
+        core.save(Path(cfg["state_dir"], "claims", job["id"] + ".json"), claim)
+    assert newest_claim(cfg)["stage"] == "finished"
+    hub.event(1, "draft")
+    service.poll(cfg, hub.client(), full_list=True, clock=lambda: 400)
+    stopped, = service.jobs(cfg)
+    assert stopped["status"] == "needs_owner" and "retry" not in stopped
+    assert stopped["owner_withdrew"] and stopped["continuation"]
+    service.poll(cfg, hub.client(), full_list=True, clock=lambda: 500)
+    record, = [r for r in core.records(cfg, hub.comments_by_issue[1], 1) if r.get("reason") == "owner_withdrew"]
+    assert record["continuation"] and record["commit"] == job["head_commit"]
+    assert core.state(hub.issues[1]) == "draft" and len(calls) == 2
+
+
 @pytest.mark.parametrize("stage", ["enqueued", "finished", "suspended"])
 @pytest.mark.parametrize("retry", ["worker", "reviewer"])
 def test_restart_after_queued_correction_and_retry(tmp_path, monkeypatch, stage, retry):
@@ -553,6 +607,45 @@ def test_merged_correction_has_no_pr_open_proposal(tmp_path, monkeypatch):
     hub.event(1, "merged", "workflow")
     assert core.reconcile(cfg, [job], hub.client()) == []
     assert core.job_records(cfg, job) == []
+
+
+def test_withdrawal_leaves_a_retired_correction_alone(tmp_path, monkeypatch):
+    cfg, hub, _, calls = open_runner_pr(tmp_path, monkeypatch)
+    old = restart_poll(cfg, hub, 200)
+    hub.event(1, "approved")
+    hub.approve()
+    service.poll(cfg, hub.client(), full_list=True, clock=lambda: 300)
+    assert newest_claim(cfg)["error"] == "pr_open_reapproval"
+    retired, = service.jobs(cfg)
+    assert retired["delivery_retired"] and retired["status"] == old["status"] == "queued"
+    hub.event(1, "draft")
+    service.poll(cfg, hub.client(), full_list=True, clock=lambda: 400)
+    assert service.jobs(cfg) == [retired] and len(calls) == 2
+    assert not any(r.get("reason") == "owner_withdrew" and r["job"] == old["id"]
+                   for r in core.records(cfg, hub.comments_by_issue[1], 1))
+
+
+def test_runner_description_edit_overtaken_by_correction_is_read_only(tmp_path, monkeypatch):
+    cfg, hub, _, job = corrected_story(tmp_path, monkeypatch)
+    pr = hub.prs[9]
+    incoming = deepcopy(pr)
+    source = job["integration"]["test_correction"]["source"]
+    incoming["head"]["sha"] = source["head"]
+    event = {"action": "edited", "pull_request": incoming, "sender": incoming["user"],
+             "changes": {"body": {"from": source["body"]}}}
+    workflow = FinishClient(hub, "workflow")
+    hub.calls.clear()
+    core.pr_event(cfg, workflow, event)
+    assert hub.calls == [("GET", "/pulls/9", None)]
+    assert core.state(hub.issues[1]) == "pr-open"
+    with pytest.raises(core.Unavailable, match="PR changed"):
+        core.pr_event(cfg, workflow, dict(event, sender={"login": cfg["actors"]["owner"]}))
+    pr["user"]["login"] = cfg["actors"]["owner"]
+    with pytest.raises(core.Unavailable, match="PR changed"):
+        core.pr_event(cfg, workflow, event)
+    pr.update(user=incoming["user"], state="closed", merged=True)
+    with pytest.raises(core.Unavailable, match="PR changed"):
+        core.pr_event(cfg, workflow, dict(event, action="closed"))
 
 
 def test_synchronize_awaits_runner_review_but_merge_requires_it(tmp_path, monkeypatch):

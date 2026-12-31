@@ -618,13 +618,16 @@ def merge_evidence(core, cfg, client, pr, opts, job, owner_only=False):
     tests = required_test(core, cfg, client, pr, opts)
     failure = {}
     gate = core.trusted_gate(cfg, client, pr, strict_snapshot=True, failure=failure)
-    if gate == "fail" and not (isinstance(tests, CheckFailure) and not tests.correctable):
+    correction = job["integration"].get("test_correction")
+    if isinstance(tests, CheckFailure) and (not tests.correctable or correction):
+        return tests
+    if gate == "fail":
         return CheckFailure("review-gate", check_link(cfg, pr, failure["id"]))
     if tests != "pass":
         return tests
     if gate != "pass":
-        if owner_only:
-            return "merge_conditions_missing" if job["integration"].get("test_correction") else "owner_merge_required"
+        if owner_only and not correction:
+            return "owner_merge_required"
         return "pending"
     if owner_only:
         return "pass"

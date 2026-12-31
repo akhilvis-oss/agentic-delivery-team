@@ -661,6 +661,46 @@ def test_pr_test_failure_uses_one_round_on_same_pr(check_correction, outcome, ow
     assert not any(method == "PUT" for method, _, _ in client.writes)
 
 
+@pytest.mark.parametrize("gate", ["pending", "unavailable", "fail"])
+def test_corrected_release_waits_for_gate_without_second_review(check_correction, gate):
+    config, path, job, client, phases = check_correction
+    config["integration"].update(release=True, declared_tier="domain-critical", reviewer_provider="first",
+                                 second_reviewer={"actor": "second-bot", "provider": "second"})
+    advance((config, path, job, client))
+    assert job["status"] == "queued"
+    client.check_state, client.gate_state = "success", gate
+    runner.run_once(config)
+    corrected = runner.read(path)
+    delivery = corrected["integration"]
+    assert "passed_head" not in delivery["test_correction"]
+    if gate == "fail":
+        assert corrected["status"] == "needs_owner"
+        assert delivery["check_failure"]["name"] == "review-gate"
+    else:
+        assert delivery["stage"] == "checking"
+        client.gate_state = "pass"
+        runner.run_once(config)
+        handed = runner.read(path)
+        assert handed["status"] == "needs_owner"
+        assert handed["integration"]["reason"] == "owner_merge_required"
+        assert handed["integration"]["test_correction"]["passed_head"] == corrected["head_commit"]
+    assert len(phases) == 2 and not any(w[0] in {"AUTO", "PUT"} for w in client.writes)
+
+
+def test_repeat_test_failure_keeps_check_link_when_gate_also_fails(check_correction):
+    config, path, job, client, phases = check_correction
+    advance((config, path, job, client))
+    assert job["status"] == "queued"
+    client.gate_state = "fail"
+    runner.run_once(config)
+    stopped = runner.read(path)
+    assert stopped["status"] == "needs_owner" and len(phases) == 2
+    assert stopped["integration"]["reason"] == "required_check_failed"
+    assert stopped["integration"]["check_failure"] == {
+        "name": "checks", "link": "https://github.com/example/kit/pull/9/checks?check_run_id=10",
+    }
+
+
 @pytest.mark.parametrize("missing", ["local_tests", "independent_review", "github_review"])
 def test_correction_cannot_reuse_old_head_proof(check_correction, monkeypatch, missing):
     config, path, job, client, _ = check_correction

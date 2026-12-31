@@ -2111,14 +2111,14 @@ def check_lifecycle_admission(config, job):
         raise Blocked("Lifecycle admission changed; owner reconciliation required") from exc
 
 
-def service_claim_owns(cfg, config, job):
+def service_claim_owns(cfg, config, job, *, stage="enqueued"):
     """Automatic retries require the service's durable event-bound claim."""
     path = Path(cfg["state_dir"]) / "claims" / (job["id"] + ".json")
     if not path.exists():
         return False
     claim = read(path)
     binding = job["assignment"].get("lifecycle", {})
-    return (claim.get("stage") == "enqueued" and claim.get("job") == job["id"]
+    return (claim.get("stage") == stage and claim.get("job") == job["id"]
             and claim.get("issue") == binding.get("issue")
             and claim.get("event") == binding.get("event")
             and claim.get("primary") == binding.get("primary")

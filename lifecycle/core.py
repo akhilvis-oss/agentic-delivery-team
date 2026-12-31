@@ -2994,6 +2994,16 @@ def pr_event(cfg, client, event):
     number = incoming["number"]
     pr = client.request("GET", f"/pulls/{number}")
     if pr["head"]["sha"] != incoming["head"]["sha"] or pr["body"] != incoming["body"]:
+        # The runner edits the description before pushing the tested head.
+        if (event["action"] == "edited" and core_body_changed(event)
+                and pr["number"] == number and pr["state"] == "open" and not pr["merged"]
+                and pr["user"]["login"] == cfg["actors"]["runner"]
+                and event.get("sender", {}).get("login") == cfg["actors"]["runner"]
+                and pr["head"]["repo"]["full_name"] == cfg["repository"]
+                and pr["base"]["ref"] == cfg.get("base_branch", "main")
+                and pr["body"] == incoming["body"]
+                and f'Tested head: {pr["head"]["sha"]}' in (pr["body"] or "").splitlines()):
+            return
         raise Unavailable("PR changed during lifecycle event")
     issues = sorted(
         {

@@ -348,18 +348,27 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False, pr_client=Non
         claim["continuation_number"] = min(count + 1, 2)
 
 
+def pending_check_correction(job):
+    return (job["status"] in {"queued", "waiting_system"} and not job.get("delivery_retired")
+            and bool(job.get("integration", {}).get("test_correction")))
+
+
 def withdraw_claim(cfg, client, path, claim, issue, *, pr_client=None):
     labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
-    if (claim["stage"] == "finished" or "status:draft" not in labels
-            or not core.can_start(issue)):
+    if "status:draft" not in labels or not core.can_start(issue):
+        return False
+    job_path = (Path(cfg["state_dir"]) / "jobs" / claim["job"] / "runner-state"
+                / "tasks" / (claim["job"] + ".json"))
+    finished = claim["stage"] == "finished"
+    if finished and not (job_path.exists() and pending_check_correction(core.read(job_path))):
         return False
     if not core.withdrawal(cfg, client, issue, claim["event"]):
         return False
     runner = runner_module()
-    job_path = (Path(cfg["state_dir"]) / "jobs" / claim["job"] / "runner-state"
-                / "tasks" / (claim["job"] + ".json"))
     if job_path.exists():
         config, job = source_work(cfg, claim["job"], pr_client=pr_client)
+        if finished and not pending_check_correction(job):
+            return False
         # Only a held runner lock proves that a phase is still live. Never
         # signal a persisted PID or replay an abandoned phase.
         if job["status"].startswith("running_"):
@@ -386,7 +395,10 @@ def withdraw_claim(cfg, client, path, claim, issue, *, pr_client=None):
                     job["interrupted_phase"] = job["status"]
                 runner.withdrawal_stop(config, job_path, job)
         else:
-            if job["status"] == "waiting_system" and not runner.service_claim_owns(cfg, config, job):
+            if finished:
+                if not runner.service_claim_owns(cfg, config, job, stage="finished"):
+                    raise core.IntegrityError("Correction claim/job binding changed")
+            elif job["status"] == "waiting_system" and not runner.service_claim_owns(cfg, config, job):
                 raise core.IntegrityError("Waiting claim/job binding changed")
             runner.withdrawal_stop(config, job_path, job)
         claim["head"] = job.get("head_commit")
@@ -1635,24 +1647,28 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         claim["head"] = core.read(job_path).get("head_commit")
                     core.save(path, claim)
                 elif (run_jobs and claim.get("config") and (
-                        claim["stage"] == "finished" and not claim.get("error")
+                        claim["stage"] == "finished"
+                        and claim.get("error") not in {"unexpected_error", "workflow_record_conflict"}
                         or claim.get("error") == "admission_changed_requires_reconciliation")):
                     saved = core.read(job_path)
                     # A late check failure can queue work after the service finished.
-                    if (saved["status"] in {"queued", "waiting_system"}
-                            and saved.get("integration", {}).get("test_correction")
-                            and admitted_claim(cfg, claim, saved, issue, evidence)):
-                        claim.update(stage="enqueued")
-                        claim.pop("error", None)
-                        core.save(path, claim)
-                        if not (admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"]))):
-                            continue
-                    elif (claim["stage"] == "finished" and not saved.get("retry_local_end")
-                          and not saved.get("delivery_retired") and (saved.get("stop_saving")
-                          or saved["status"] == "ready_for_integration" or saved["status"].startswith("running_"))):
+                    if pending_check_correction(saved):
+                        if (claim.get("error") in {None, "admission_changed_requires_reconciliation"}
+                                and admitted_claim(cfg, claim, saved, issue, evidence)):
+                            claim.update(stage="enqueued")
+                            claim.pop("error", None)
+                            core.save(path, claim)
+                            if not (admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"]))):
+                                continue
+                    elif (claim["stage"] == "finished" and (saved["status"] != "queued"
+                          or admitted_claim(cfg, claim, saved, issue, evidence))):
                         completed_config = load_job_config(runner, claim["config"], pr_client, cfg)
-                        if admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"])):
-                            runner.run_once(completed_config, task_id=claim["job"])
+                        if (not saved.get("retry_local_end")
+                                and not saved.get("delivery_retired") and (saved.get("stop_saving")
+                                or saved["status"] == "ready_for_integration"
+                                or runner.integration_api().options(completed_config))):
+                            if admitted or not worker or worker.acquire(places, heavy=heavy_story(claim["task"])):
+                                runner.run_once(completed_config, task_id=claim["job"])
                 if claim["stage"] == "finished":
                     events = client.events(claim["issue"])
                     canonical, _ = core.canonical_state(cfg, events)
