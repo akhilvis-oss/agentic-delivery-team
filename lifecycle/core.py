@@ -3113,7 +3113,9 @@ def pr_event(cfg, client, event):
                 and pr["user"]["login"] == cfg["actors"]["runner"]
                 and event.get("sender", {}).get("login") == cfg["actors"]["runner"]
                 and pr["head"]["repo"]["full_name"] == cfg["repository"]
-                and pr["base"]["ref"] == base_branch(cfg, repository=event.get("repository"))
+                # A pull request from before the default was looked up can still target main.
+                and pr["base"]["ref"] in {cfg.get("base_branch", "main"),
+                                          base_branch(cfg, repository=event.get("repository"))}
                 and pr["body"] == incoming["body"]
                 and f'Tested head: {pr["head"]["sha"]}' in (pr["body"] or "").splitlines()):
             return
@@ -3147,8 +3149,10 @@ def pr_event(cfg, client, event):
     for issue, evidence in managed.items():
         bases = reviewed_bases(cfg, evidence, pr)
         if not bases:
+            earlier = {base_branch(cfg, saved=r) for r in evidence
+                       if r["kind"] == "review" and r["outcome"] == "ready_for_integration"}
             if (event["action"] == "synchronize" and pr["state"] == "open" and not pr["merged"]
-                    and pr["user"]["login"] == cfg["actors"]["runner"]
+                    and pr["base"]["ref"] in earlier and pr["user"]["login"] == cfg["actors"]["runner"]
                     and state(client.issue(issue)) == "pr-open"):
                 return
             raise Unavailable("PR head has no trusted successful task review")

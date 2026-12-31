@@ -1,5 +1,6 @@
 """Continuation delivery uses synthetic APIs and temporary repositories only."""
 
+import contextlib
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -843,9 +844,13 @@ def test_correction_on_the_default_branch_counts_through_the_merge(tmp_path, mon
     source = job["integration"]["test_correction"]["source"]
     edited = deepcopy(pr)
     edited["head"]["sha"] = source["head"]
-    core.pr_event(cfg, workflow, dict(event, action="edited", pull_request=edited, sender=pr["user"],
-                                      changes={"body": {"from": source["body"]}}))
-    core.pr_event(cfg, workflow, dict(event, action="synchronize"))
+    overtaken = dict(event, action="edited", pull_request=edited, sender=pr["user"],
+                     changes={"body": {"from": source["body"]}})
+    for base, quiet in (("other", ()), ("main", ("edited",)), ("trunk", ("edited", "synchronize"))):
+        pr["base"]["ref"] = base  # Only a story from before the lookup can still be on main.
+        for change in (overtaken, dict(event, action="synchronize")):
+            with contextlib.nullcontext() if change["action"] in quiet else pytest.raises(core.Unavailable):
+                core.pr_event(cfg, workflow, change)
     monkeypatch.setattr(runner.integration_api(), "merge_evidence", lambda *args: "pass")
     assert restart_poll(cfg, hub, 400)["integration"]["reason"] == "owner_merge_required"
     records = core.records(cfg, hub.comments_by_issue[1], 1)
