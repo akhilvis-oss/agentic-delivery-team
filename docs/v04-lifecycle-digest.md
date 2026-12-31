@@ -257,7 +257,7 @@ A clarification request has `id`, `issue`, `kind: "clarification"`, and `citatio
 
 Current reviewer schema uses **P0/P1/P2 only**. Critical maps to P0; high and medium map to P1; low/minor map to P2. Historical mapping is documented for interpretation, not permission to rewrite old receipts or reuse old verdicts. Unknown severity fails validation.
 
-- P0/P1 force rework; P2 defaults to nonblocking follow-up issues. Projects can strengthen severity blocking but cannot make P0/P1 nonblocking.
+- In any round, reserve P0/P1 (rework required) for missed required criteria in cases the story describes or ordinary use would reach, broken existing behaviour, failed or unconfirmed required tests, wrongly weakened tests, or risks to safety, privacy, approvals or data. Report all other findings as P2 follow-ups, which do not block by default. Projects can strengthen severity blocking but cannot make P0/P1 nonblocking.
 - Lifecycle jobs allow an initial attempt plus at most **two correction rounds**, configured in `pushback`. Each new head has a fresh independent review. Exhaustion routes to `needs-primary`; an unresolved Primary job routes to the owner instead of creating an endless chain.
 - Reviewer `blocked` or missing actionable findings goes directly to `needs-owner`, without a correction loop. Review-only jobs never run a correction worker.
 - The lifecycle worker schema adds nullable `disagreement: {kind: technical|product|scope, reason: string}`. Once, on a clean previously reviewed head, the worker can record a disagreement without changing files. The reviewer reconsiders that same exact head once. Remaining technical disagreement goes to Primary; product/scope questions go to the owner. The reason stays private; no arbitrary argument is posted or executed.
@@ -577,6 +577,14 @@ before approval keep their own record keys. Manual stops use the stop label even
 Delivery evidence (PR link, reviewed head and optional smoke result) is rendered in
 the stop record's notice at send time. Approval rejections retain their existing
 notices. An owner stop is always noticed, even when the previous label remains.
+
+The runner adds the new status before removing the old one. Before restoring
+a mismatch, the guard waits one second, then reads the events and issue again
+and works out the last permitted status from the fresh history. If the latest
+status addition was a permitted runner change and only that status remains,
+the guard leaves it alone without a comment. It still restores and explains
+unauthorized changes and persistent conflicts. If either read fails, the guard
+run fails without restoring from the earlier snapshot.
 
 Restorations with exactly job `guard`, kind `guard` and reason
 `invalid_status_change` are excluded by `records()` from status, dispatch ownership

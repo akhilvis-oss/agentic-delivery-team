@@ -124,7 +124,7 @@ def test_missing_restoration_event_readback_claims_no_event(tmp_path, monkeypatc
 
     def events(number):
         calls.append(number)
-        return old if len(calls) == 2 else original(number)
+        return old if len(calls) == 3 else original(number)  # Initial, recheck, readback.
 
     monkeypatch.setattr(client, 'events', events)
     core.guard_issue(cfg, client, 1)

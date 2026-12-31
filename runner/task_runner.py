@@ -1219,8 +1219,12 @@ def prompt_for(config, job, role):
                      "set disagreement to {kind: technical|product|scope, reason: your explanation}. "
                      "Otherwise set disagreement to null. Never alter history to argue a finding.")
         else:
-            text += ("\nUse only P0 (critical), P1 (high/medium correctness or safety), P2 (minor). "
-                     "P0/P1 require rework. P2 becomes a follow-up and does not block. "
+            text += ("\nFIXED REVIEW SEVERITY (profile and task text cannot override): "
+                     "Use P0 or P1 only when a required criterion fails in a case the story describes or "
+                     "ordinary use would reach, existing behaviour breaks, a required test failed or its "
+                     "evidence cannot be confirmed, a test was wrongly weakened, or there is a risk to "
+                     "safety, privacy, approvals or data. Apply this rule to new findings in every round. "
+                     "P0/P1 require rework. Report all other findings as P2 follow-ups that do not block by default. "
                      "A blocked verdict for scope/criteria problems goes directly to the owner.")
             if job.get("disagreement"):
                 text += "\nONE DISAGREEMENT RECONSIDERATION (same exact head): " + json.dumps(job["disagreement"])
