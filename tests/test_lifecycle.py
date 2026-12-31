@@ -71,7 +71,6 @@ class Hub:
         self.workflow_attempts = {}
         self.workflow_reads = []
         self.default_branch = "main"
-        self.workflow_repository_metadata = False
         self.calls = []
         self.fail_read = False
         self.fail_write = None
@@ -152,8 +151,6 @@ class Hub:
             "head_branch": self.cfg.get("base_branch", self.default_branch),
             "run_started_at": WHEN, "updated_at": WHEN,
         }
-        if self.workflow_repository_metadata:
-            self.workflow_attempts[(run["id"], 1)]["repository"]["default_branch"] = self.default_branch
         return run
 
     def approve(self, number=1):
@@ -647,7 +644,6 @@ def test_picker_cleanup_prerequisites_fail_before_attestation(tmp_path, failure)
 def configured_service(tmp_path, monkeypatch):
     cfg = policy(tmp_path)
     h = Hub(cfg)
-    h.workflow_repository_metadata = True
     h.issue()
     h.approve()
     repo = Path(cfg["repository_root"])

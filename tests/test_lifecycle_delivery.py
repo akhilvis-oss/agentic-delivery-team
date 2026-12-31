@@ -7,9 +7,9 @@ import sys
 import pytest
 
 from lifecycle import core, service
-from test_lifecycle import Hub, configured_service, owner_merge_fixture, policy, pr_fixture
+from test_lifecycle import Hub, WHEN, configured_service, owner_merge_fixture, policy, pr_fixture
 from test_lifecycle_continuation import approve, newest_claim
-from test_lifecycle_fetch import command, transport
+from test_lifecycle_fetch import command, remove_saved_branch, transport
 from test_lifecycle_owner_finish import FinishClient
 import test_runner as fixtures
 
@@ -32,6 +32,10 @@ def story(tmp_path, monkeypatch, enabled=False, *, setup=None, pr_base=None):
     # Re-attest the edited synthetic scope before dispatch.
     hub.event(1, "approved", "owner")
     hub.approve()
+    if "base_branch" not in cfg:
+        # This delivery fixture gives the approval its own default-branch evidence.
+        attempt = next(reversed(hub.workflow_attempts.values()))
+        attempt["repository"]["default_branch"] = hub.default_branch
     opts = {"enabled": enabled, "declared_tier": "standard"}
     settings(cfg, "runner_config", opts)
     calls, publications = [], []
@@ -161,6 +165,42 @@ def test_repository_default_is_saved_and_used_for_delivery(tmp_path, monkeypatch
     pr["base"]["ref"] = "trunk"
     core.pr_event(cfg, workflow, event)
     assert core.state(hub.issues[1]) == "pr-open"
+
+
+@pytest.mark.parametrize("override, target, pinned", [
+    ("release", "release", False),
+    (None, "main", False),
+    ("release", "trunk", True),
+    (None, "trunk", True),
+])
+def test_public_review_matches_legacy_wire_format_when_target_allows(tmp_path, monkeypatch, override, target, pinned):
+    cfg = policy(tmp_path)
+    if override is None:
+        cfg.pop("base_branch")
+    else:
+        cfg["base_branch"] = override
+    monkeypatch.setattr(core, "now", lambda: WHEN)
+    head = {"sha": "a" * 40, "ref": "runner/story"}
+    job = {"id": "story", "round": 1, "status": "ready_for_integration", "head_commit": head["sha"],
+           "review": {"status": "ready_for_integration"},
+           "assignment": {"base_branch": target, "lifecycle": {"issue": 1, "event": 2}}}
+    legacy = core.public_record(cfg, 1, "story", 1, "in-review", event=2, commit=head["sha"],
+                                kind="review", outcome="ready_for_integration", severities=dict(P0=0, P1=0, P2=0))
+    actor = cfg["actors"]["runner"]
+    legacy.update({"from": "in-review", "actor": actor})
+    old_comment = {"user": {"login": actor}, "body": core.record_body(legacy)}
+    assert core.records(cfg, [old_comment], 1) == [legacy]
+    assert core.reviewed_bases(cfg, [legacy], head) == {override or "main"}
+
+    review, = core.job_records(cfg, job)
+    review.update({"from": "in-review", "actor": actor})
+    comment = {"user": {"login": actor}, "body": core.record_body(review)}
+    assert core.records(cfg, [comment], 1) == [review]
+    assert core.reviewed_bases(cfg, [review], head) == {target}
+    if pinned:
+        assert review["base_branch"] == target and review["key"] != legacy["key"]
+    else:
+        assert comment == old_comment
 
 
 def test_close_failure_recovers_on_workflow_rerun(tmp_path, monkeypatch):
@@ -360,7 +400,10 @@ def test_accepted_legacy_job_is_not_silently_skipped(tmp_path, monkeypatch, stag
     service.poll(cfg, hub.client(), clock=lambda: 100)
     job, = service.jobs(cfg)
     assert job["status"] == "ready_for_integration"
+    review, = [r for r in core.records(cfg, hub.comments_by_issue[1], 1) if r["kind"] == "review"]
+    assert "base_branch" not in review and review["commit"] == job["reviewed_head"]
     claim = newest_claim(cfg)
+    remove_saved_branch(cfg, runner, claim)
     claim["stage"] = stage
     path = Path(cfg["state_dir"]) / "claims" / (claim["job"] + ".json")
     core.save(path, claim)

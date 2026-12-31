@@ -311,6 +311,7 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False, pr_client=Non
         if claim["primary"]:
             valid = valid and source["assignment"]["task_text"] == claim["task"]
         if valid:
+            branch = core.base_branch(cfg, saved=source["assignment"])
             git(cfg, "cat-file", "-e", head + "^{commit}")
     except (ValueError, OSError, KeyError, core.Unavailable) as exc:
         if getattr(exc, "integrity_error", False):
@@ -341,7 +342,7 @@ def continuation(cfg, client, claim, claims_dir, *, prepare=False, pr_client=Non
         claim["continuation_error"] = "continuation_limit"
         return
     claim.update(start_commit=head, continued_from=head, continuation_source=source["id"],
-                 previous_stop_reason=reason)
+                 base_branch=branch, previous_stop_reason=reason)
     if claim["primary"]:
         claim.update(primary_context=source.get("review_history", []),
                      source_job=source["id"],
@@ -1551,7 +1552,6 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                 path = claims_dir / (job + ".json")
                 if path.exists():
                     continue
-                target = core.base_branch(cfg, repository=repository)
                 # Persist the event-specific claim and frozen scope BEFORE any action.
                 claim = dict(
                     job=job,
@@ -1562,11 +1562,12 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     stage="claimed",
                     created_at=core.now(),
                     branch="runner/" + job,
-                    base_branch=target,
                     worktree=str(Path(cfg["worktree_root"]) / job),
                 )
                 if continuation(cfg, client, claim, claims_dir, pr_client=pr_client) is False:
                     continue
+                if "base_branch" not in claim and not claim.get("continuation_error"):
+                    claim["base_branch"] = core.base_branch(cfg, repository=repository)
                 core.create(path, claim)
         processed = []
         runner = runner_module()

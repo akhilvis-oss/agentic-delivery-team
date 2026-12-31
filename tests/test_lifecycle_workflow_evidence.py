@@ -52,6 +52,25 @@ def test_default_branch_read_failure_can_be_retried(tmp_path, monkeypatch):
     assert core.decision_records(cfg, hub.client(), issue)[0]["kind"] == "approval"
 
 
+def test_poll_verifies_default_branch_approvals_with_an_override(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["base_branch"] = "release"
+    core.save(cfg["config_path"], dict(core.read(cfg["config_path"]), base_branch="release"))
+    hub.default_branch = "trunk"
+    add(hub, 2)
+    for attempt in hub.workflow_attempts.values():
+        assert attempt["repository"] == {"full_name": cfg["repository"]}
+        attempt["head_branch"] = "trunk"
+
+    service.poll(cfg, hub.client(), run_jobs=False, clock=lambda: 100)
+
+    assert {claim["issue"]: claim["base_branch"] for claim in claims(cfg)} == {
+        1: "release", 2: "release",
+    }
+    assert started(cfg) == [1]
+    assert hub.calls.count(("GET", "/", None)) == 1
+
+
 @pytest.mark.parametrize("field, mismatch", [
     ("path", ".github/workflows/other.yml"),
     ("repository", {"full_name": "example/other"}),

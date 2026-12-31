@@ -36,7 +36,7 @@ def transport(tmp_path, monkeypatch):
     command(remote, "commit", "--allow-empty", "-qm", "remote advance")
     cfg["base_branch"] = "target"
     for row in hub.workflow_attempts.values():
-        row["head_branch"] = "target"
+        row["repository"]["default_branch"] = hub.default_branch
     cfg["app_auth"] = {"runner": {"app_id": 1, "keychain_service": "fixture", "keychain_account": "fixture"}}
     monkeypatch.setattr(service, "fetch_target", FETCH)
     minted, network = [], []
@@ -291,6 +291,16 @@ def test_fetch_isolates_source_config_and_inherited_credentials(tmp_path, monkey
     assert network[0][1]["env"]["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
 
 
+def remove_saved_branch(cfg, runner, claim):
+    claim.pop("base_branch")
+    path = Path(cfg["state_dir"]) / "jobs" / claim["job"] / "runner-state" / "tasks" / (claim["job"] + ".json")
+    if path.exists():
+        job = runner.read(path)
+        job["assignment"].pop("base_branch")
+        job["assignment_sha256"] = runner.digest(job["assignment"])
+        runner.save(path, job)
+
+
 def legacy_dispatch(tmp_path, monkeypatch, boundary):
     cfg, hub, runner, remote, minted, network = transport(tmp_path, monkeypatch)
     owner, name = ((service, "ensure_worktree") if boundary == "worktree"
@@ -309,6 +319,7 @@ def legacy_dispatch(tmp_path, monkeypatch, boundary):
     claim = core.read(path)
     assert claim["stage"] == "dispatched"
     start = claim.pop("start_commit")  # Simulate a pre-upgrade dispatch receipt.
+    remove_saved_branch(cfg, runner, claim)
     core.save(path, claim)
     command(remote, "commit", "--allow-empty", "-qm", "later remote merge")
     assert command(remote, "rev-parse", "HEAD") != start
@@ -341,6 +352,7 @@ def test_legacy_dispatch_preserves_existing_work_without_fetch(
     assert all(p.read_bytes() == content for p, content in receipts.items())
     job = service.jobs(cfg)[0]
     assert job["base_commit"] == job["assignment"]["base_commit"] == start
+    assert "base_branch" not in recovered and "base_branch" not in job["assignment"]
     assert len(service.jobs(cfg)) == 1
 
 

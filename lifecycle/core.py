@@ -1226,7 +1226,7 @@ class WorkflowRecords:
             if repo is None:
                 if "default_branch" in repository or "_poll_repository" in self.cfg:
                     repo = repository
-                    if "default_branch" not in repo and "base_branch" not in self.cfg:
+                    if "default_branch" not in repo:
                         repo = self.cfg["_poll_repository"]
                 else:
                     repo = client.request("GET", "/")
@@ -2195,6 +2195,11 @@ def job_records(cfg, job):
         if count and failures is None:
             names = [n for r in failed for n in (r.get("failed_tests") or {}).get("names", [])]
             failures = safe_failures({"count": count, "names": names})
+    branch = job["assignment"].get("base_branch") if outcome == "ready_for_integration" else None
+    # Keep the legacy wire format when the reader would already use this branch.
+    if branch is not None and head is not None and branch == cfg.get("base_branch", "main"):
+        validate_base_branch(branch)
+        branch = None
     return [
         public_record(
             cfg,
@@ -2214,7 +2219,7 @@ def job_records(cfg, job):
             stop_details=details,
             continuation=job.get("continuation", False),
             stop_save_failed=job.get("stop_save_failed", False),
-            base_branch=job["assignment"].get("base_branch") if outcome == "ready_for_integration" else None,
+            base_branch=branch,
         )
     ]
 

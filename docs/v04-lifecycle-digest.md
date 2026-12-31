@@ -101,7 +101,8 @@ Readers trust only strict workflow-authored finish records; owner-account commen
 When `base_branch` is omitted, the service discovers the repository's default
 branch on GitHub when it has work to claim. Leave the setting out to use that
 branch. The trusted review gate still requires the target in `allowed_bases`
-and its workflow must run for that target.
+and its workflow must run for that target. If you rely on the default branch
+without `base_branch`, update the lifecycle workflow's framework version too.
 
 To deliver to an existing branch such as `team/develop` or `release-1.2`, set
 `base_branch` to its short Git name. The service reserves `runner` and

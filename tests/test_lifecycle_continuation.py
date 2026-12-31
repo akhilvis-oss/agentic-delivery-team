@@ -8,7 +8,7 @@ import pytest
 
 from lifecycle import core, service
 from test_lifecycle import configured_service
-from test_lifecycle_fetch import command
+from test_lifecycle_fetch import command, remove_saved_branch, transport
 import test_runner as fixtures
 
 
@@ -85,6 +85,66 @@ def test_owner_continuation_merges_fetched_target_and_binds_full_review(tmp_path
     assert "Continuing from commit " + old["head_commit"] in prompt
     assert "Previous stop reason: worker_reported_blocked" in prompt
     assert "acceptance criteria take priority" in prompt
+
+
+@pytest.mark.parametrize("handoff, override, legacy, target", [
+    ("approval", "release", False, "target"),
+    ("primary", "release", False, "target"),
+    ("approval", None, False, "target"),
+    ("approval", "release", True, "release"),
+    ("approval", None, True, "main"),
+])
+def test_continuation_uses_its_source_branch(tmp_path, monkeypatch, handoff, override, legacy, target):
+    cfg, hub, runner, remote, _, fetches = transport(tmp_path, monkeypatch)
+    command(remote, "branch", "release", "main")
+    core.save(cfg["config_path"], dict(core.read(cfg["config_path"]), base_branch="target"))
+
+    def execute(config, state, path, job, role):
+        job.update(status="running_" + role, updated_at=core.now())
+        runner.save_job(config, path, job)
+        if role == "worker":
+            fixtures.deliver(config)
+            return fixtures.result("blocked" if handoff == "approval" else "ready_for_review")
+        return fixtures.result("needs_changes", "reviewer")
+
+    monkeypatch.setattr(runner, "execute", execute)
+    service.poll(cfg, hub.client(), clock=lambda: 100)
+    original, = service.jobs(cfg)
+    assert original["status"] == ("needs_owner" if handoff == "approval" else "needs_primary_review")
+    if legacy:
+        claim = newest_claim(cfg)
+        remove_saved_branch(cfg, runner, claim)
+        core.save(Path(cfg["state_dir"]) / "claims" / (claim["job"] + ".json"), claim)
+    cfg.pop("base_branch")
+    if override is not None:
+        cfg["base_branch"] = override
+    if handoff == "approval":
+        approve(hub, original["head_commit"])
+    # Attest approvals independently of a failure to discover a fresh target.
+    for attempt in hub.workflow_attempts.values():
+        attempt["head_branch"] = hub.default_branch
+        attempt["repository"]["default_branch"] = hub.default_branch
+    client = hub.client()
+    request = client.request
+    lookups = []
+
+    def offline(method, path, data=None):
+        if path == "/":
+            lookups.append(path)
+            raise core.Unavailable("synthetic outage")
+        return request(method, path, data)
+
+    monkeypatch.setattr(client, "request", offline)
+    service.poll(cfg, client, run_jobs=False, clock=lambda: 200)
+
+    claim = newest_claim(cfg)
+    resumed, = [job for job in service.jobs(cfg) if job["id"] != original["id"]]
+    assert claim["continued_from"] == original["head_commit"]
+    assert claim["primary"] is (handoff == "primary")
+    assert claim["base_branch"] == resumed["assignment"]["base_branch"] == target
+    assert resumed["review_base"] == command(remote, "rev-parse", target)
+    assert [args[-1] for args, _ in fetches] == ["refs/heads/target", "refs/heads/" + target]
+    assert lookups == []
 
 
 @pytest.mark.parametrize("refusal", [
