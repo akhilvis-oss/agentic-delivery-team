@@ -359,12 +359,13 @@ def test_guard_cannot_restore_from_stale_reads(tmp_path, guard_wait, failed_read
 def test_old_runner_change_cannot_excuse_a_status_put_back(tmp_path, guard_wait):
     cfg = policy(tmp_path)
     hub = Hub(cfg)
-    issue = hub.issue(state="approved")
+    issue = hub.issue(state="committed")
     hub.event(1, "in-review", "runner")
     client = hub.client("workflow")
     history = client.events(1)
     removed = dict(history[-1], id=int(history[-1]["id"]) + 1, event="unlabeled")
     client.events = Mock(return_value=[*history, removed])
+    assert core.canonical_state(cfg, history)[0] == "in-review"
     issue["labels"] = []
     # The label is back, but the history doesn't show yet who added it.
     guard_wait.side_effect = lambda: issue.update(labels=[{"name": "status:in-review"}])
