@@ -477,7 +477,7 @@ calls. There is no owner-token or ambient `gh` fallback. The App needs repositor
 contents and pull-request write access in addition to its existing issue access;
 provisioning that access is an owner decision outside this feature.
 
-The runner pushes only the reviewed SHA, without force, through an independent
+The runner pushes only a reviewed SHA in a fast-forward update through an independent
 Git copy with no origin, user credential helpers or source hooks. It opens a PR
 with the approved criteria verbatim (including continuation lines), a criterion
 evidence table, tested SHA, reported test counts and sanitized receipt. Raw test
@@ -602,19 +602,39 @@ Delivery intents and results live in private job `integration` state. Every writ
 intent is saved before transport; interrupted/ambiguous writes are never replayed.
 Ordinary service ticks resume only confirmed stages or read pending checks. The
 service and runner locks serialize concurrent polls. A failed push, API write or
-required check sets `blocked`; a higher required category, changed head/body,
-contradictory evidence, control-critical work or release sets `needs-owner`.
+unconfirmed publication sets `blocked`. A higher required category, changed
+head or body, or contradictory evidence sets `needs-owner`.
 A fixed plain-language reason is posted on the issue and preserved in the
 sanitized receipt/stand-up; owner assignment is attempted even if that comment
 cannot be delivered. No response payload or exception text is published.
 
+The runner reads the required test check even on owner-only work. A passing
+test on owner-only work goes to the owner without waiting for automatic merge
+conditions such as a second reviewer. If the configured test check completes with
+`failure` on the runner's current PR head and a correction round remains, the
+runner saves one correction for that PR. The story stays at `pr-open` while the
+builder works within the approved scope. The builder gets the check name, link,
+and up to 4,096 characters of available check output as private, untrusted data.
+The runner uses the normal local tests and independent review, then refreshes
+the evidence and pushes the corrected commit to the same PR with a lease on the
+previous head. GitHub can show the old head briefly after a push, so the runner
+reads the PR again for up to 10 seconds and never pushes twice. It rechecks the PR immediately before replacing the
+description. GitHub cannot condition that edit on the last read, so a concurrent
+edit can still be overwritten. Only fresh passing checks allow the runner to
+publish the corrected head's lifecycle review. That record must sync before
+merge or a successful handoff. A second failure, exhausted correction budget,
+gate failure, cancellation or timeout goes to `needs-owner` with the check name
+and link. If the workflow ended without the configured check, the notice links
+to the run when GitHub exposes a matching workflow, PR and head.
+
 For recovery, preserve the immutable assignment, exact commits and delivery
 intents. Inspect the branch, receipt comment, PR and recorded review before any
 owner-authorized retry in new state. Do not clear an intent, reset the old job or
-silently adopt another PR/head. Failed required checks need correction and a fresh
-exact-head review. No live publication or merge is exercised by the synthetic
-suite: run `python -m pytest -q tests/test_runner_integration.py` for its creation,
-head binding, category, failure, recovery and concurrency cases.
+silently adopt another PR/head. The saved correction stays used across
+restarts. An interrupted builder or unconfirmed write requires reconciliation.
+Run `python -m pytest -q tests/test_runner_integration.py` to exercise PR creation,
+head binding, category, failure, recovery and concurrency with synthetic GitHub
+responses.
 
 ### Continuation delivery
 

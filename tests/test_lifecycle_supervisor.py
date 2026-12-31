@@ -13,7 +13,7 @@ import pytest
 
 from lifecycle import core, service, supervisor
 from test_lifecycle import ROOT, policy
-from test_lifecycle_delivery import story
+from test_lifecycle_delivery import open_runner_pr, restart_poll, story
 from test_system_retry import retry_story
 
 
@@ -387,3 +387,26 @@ def test_busy_service_then_delivery_while_another_worker_keeps_failing(
     assert waits == ["second"]
     assert [event for event, _ in publications] == ["push", "pr", "checker"]
     assert "private launch detail" not in capsys.readouterr().err
+
+
+def test_check_correction_after_finished_service_takes_a_build_place(tmp_path, monkeypatch):
+    cfg, hub, runner, calls = open_runner_pr(tmp_path, monkeypatch)
+    assert restart_poll(cfg, hub, 200)["status"] == "queued" and len(calls) == 2
+    with pipe() as (fd, _):
+        worker = cfg["_supervisor"] = supervisor.Worker(fd, tmp_path / "places", 1, "")
+        place = worker.folder / "build-0.lock"
+        with core.lock(place) as held:
+            assert held
+            service.poll(cfg, hub.client(), full_list=True, clock=lambda: 300)
+        assert len(calls) == 2
+        execute = runner.execute
+
+        def in_place(*args):
+            with core.lock(place) as free:
+                assert not free
+            return execute(*args)
+
+        monkeypatch.setattr(runner, "execute", in_place)
+        monkeypatch.setattr(runner.integration_api(), "merge_evidence", lambda *args: "pending")
+        service.poll(cfg, hub.client(), full_list=True, clock=lambda: 400)
+        assert [role for _, role in calls] == ["worker", "reviewer"] * 2
