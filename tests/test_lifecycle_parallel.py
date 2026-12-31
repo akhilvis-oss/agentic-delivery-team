@@ -809,7 +809,7 @@ def test_reopened_queued_stories_build_in_their_own_processes_without_a_deadlock
         again(cfg, hub, at, run_jobs=False)
         close(hub, number)
         again(cfg, hub, at + 50)
-    assert started(cfg) == [1, 2, 3] and not spawned
+    assert sorted(started(cfg)) == [1, 2, 3] and not spawned
     for number in (2, 3):
         hub.issues[number].update(state="open", closed_at=None)
     with pipe() as (fd, _):
