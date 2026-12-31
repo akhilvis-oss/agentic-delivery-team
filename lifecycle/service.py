@@ -950,6 +950,10 @@ def queue_wait_text(number, waiting):
             else f"#{number}: waiting for the story in progress, #{target}")
 
 
+class BuildStartFailed(RuntimeError):
+    """Three launches ended without a runner save."""
+
+
 class StoryQueue:
     """One poll's admission facts; unchanged dependencies never need fresh reads."""
 
@@ -958,6 +962,7 @@ class StoryQueue:
         self.pr_client = pr_client
         self.changed, self.claims_dir = changed, claims_dir
         self.run_jobs = run_jobs
+        self.oldest_waiter = None
         self.path = Path(cfg["state_dir"]) / "queue-facts.json"
         self.facts = core.read(self.path) if self.path.exists() else {}
         self.prs = {}
@@ -993,6 +998,10 @@ class StoryQueue:
 
     def order(self, path):
         claim = core.read(path)
+        builds = self.cfg.get("_builds")
+        if builds and claim["stage"] == "enqueued" and 0 < builds.attempts(claim) < 3:
+            # Give independent approvals a turn before retrying an empty launch.
+            return (2, False, 0, claim["issue"], claim["event"])
         if claim["stage"] != "claimed":
             return (0, False, 0, claim["issue"], claim.get("event", 0))
         approval = claim["event"]
@@ -1133,6 +1142,8 @@ class StoryQueue:
                 consider(n, job["id"])
         if builds and not candidates and len(active) >= builds.limit:
             return min(active)
+        if builds and not candidates and self.oldest_waiter and overlap(claim["task"], self.oldest_waiter["task"]):
+            return self.oldest_waiter["issue"]
         return min(candidates, default=None)
 
     def decide(self, claim):
@@ -1198,9 +1209,14 @@ def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
         skipped.add(number)
     except core.WorkflowRecordConflict as exc:
         failed.add(number)
+        builds = cfg.get("_builds")
+        if builds and exc.issue in builds.live.values():
+            return
         fresh = client.issue(exc.issue)
         core.queue_workflow_conflict(cfg, client, fresh, exc.event)
         for candidate in claims:
+            if builds and candidate["issue"] == exc.issue:
+                candidate = core.read(Path(cfg["state_dir"]) / "claims" / (candidate["job"] + ".json"))
             if candidate["issue"] == exc.issue and candidate["stage"] not in {"suspended", "finished"}:
                 candidate.update(stage="finished", error="workflow_record_conflict")
                 candidate.pop("waiting", None)
@@ -1247,6 +1263,8 @@ def story_boundary(cfg, client, issue, failed, skipped, claims, *, claim=None,
         record = core.public_record(
             cfg, number, candidate["job"], 0, "blocked", event=candidate["event"],
             reason="unexpected_error", exception_class=exception_name(exc),
+            stop_details=({"summary": "The build process ended three times without saving any progress."}
+                          if isinstance(exc, BuildStartFailed) else None),
             function=error_origin(exc))
         # Persist terminal ownership before any transport. Never save the runner
         # job: that could emit its own, duplicate stop on a later poll.
@@ -1624,11 +1642,18 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         queue.stop(path, claim, problem)
                         continue
                     if waiting:
+                        # Reserve just the oldest ordinary waiter's scope as current builds drain.
+                        if builds and ordinary and "story" in waiting and not queue.oldest_waiter:
+                            queue.oldest_waiter = claim
                         claim["waiting"] = waiting
                         core.save(path, claim)
                         continue
                     saved_wait = claim.pop("waiting", None)
+                    if builds and saved_wait:
+                        core.save(path, claim)
                 if builds and claim["stage"] in {"dispatched", "enqueued"} and core.can_start(issue):
+                    if run_jobs and claim["stage"] == "enqueued" and builds.attempts(claim) >= 3:
+                        raise BuildStartFailed
                     if len(builds.live) >= builds.limit:
                         continue
                     if claim["stage"] == "enqueued":
@@ -1809,6 +1834,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         record.update({"from": core.state(fresh), "actor": cfg["actors"]["runner"]})
                         notice["public_body"] = (core.record_body(record)
                             + "\nContinuing from the latest saved work; the pasted block is ignored.")
+                    if builds and builds.stopped():
+                        break
                     outbox = core.queue(cfg, record, **notice)
                     flush_poll_outbox(cfg, client, pr_client)
                     if core.read(outbox)["status"] != "synced":
@@ -2197,7 +2224,7 @@ def main(argv=None):
         print(json.dumps(core.reconcile(cfg, jobs(cfg), client)))
         return 0
     pr_client = core.pull_request_client(cfg)
-    if args.action == "serve":
+    if args.action == "serve" or cfg.get("max_parallel_stories", 1) > 1:
         validate_local(cfg)
         core.bind_state(cfg)
         with core.lock(Path(cfg["state_dir"]) / "serve.lock") as acquired:

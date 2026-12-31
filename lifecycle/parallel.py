@@ -19,9 +19,9 @@ from runner import integration, pool
 def files(task):
     """Unknown or ambiguous scope is exclusive. Never consult a live checkout."""
     visible, _ = integration.story_without_fences(task)
-    lines = [line.removeprefix("**Files:**") for line in visible.splitlines()
+    lines = [line.removeprefix("**Files:**") for line in map(str.lstrip, visible.splitlines())
              if line.startswith("**Files:**")]
-    if len(lines) != 1:
+    if len(lines) != 1 or any(c in lines[0] for c in "{}"):
         return ["*"]
     result = []
     for raw in lines[0].split(","):
@@ -30,7 +30,7 @@ def files(task):
             name = name[1:-1]
         path = Path(name)
         if (not path.parts or path.is_absolute() or ".." in path.parts
-                or any(c in name for c in "\\:`*?[") or not name.isprintable() or " " in name):
+                or any(not (c.isalnum() or c in "-._/") for c in unicodedata.normalize("NFC", name))):
             return ["*"]
         result.append(unicodedata.normalize("NFC", path.as_posix().casefold()))
     return result
@@ -61,8 +61,28 @@ class Builds:
         self.stopping = False
 
     def refresh(self):
-        self.children = [p for p in self.children if p.poll() is None]
+        self.children = [(p, job) for p, job in self.children if p.poll() is None]
         self.live = live_jobs(self.root)
+
+    def version(self, job):
+        # Runner saves atomically replace the task, including on system retries.
+        task = self.root / "jobs" / job / "runner-state" / "tasks" / (job + ".json")
+        saved = task.stat()
+        return [saved.st_ino, saved.st_mtime_ns]
+
+    def attempts(self, claim):
+        if claim.get("launch_version") == self.version(claim["job"]):
+            return claim["launch_attempts"]
+        return 0
+
+    def cancel_attempt(self, job):
+        path = self.root / "claims" / (job + ".json")
+        with core.lock(self.root / "jobs" / job / "runner-state" / "runner.lock") as acquired:
+            if acquired:
+                claim = core.read(path)
+                if self.attempts(claim):
+                    claim["launch_attempts"] -= 1
+                    core.save(path, claim)
 
     def stopped(self, delay=0):
         deadline = time.monotonic() + delay
@@ -88,8 +108,11 @@ class Builds:
             yield
         finally:
             try:
-                for child in self.children:
-                    child.wait()
+                for child, job in self.children:
+                    running = child.poll() is None
+                    code = child.wait()
+                    if self.stopped() and (running or code in {-signal.SIGINT, -signal.SIGTERM}):
+                        self.cancel_attempt(job)
                 if serving:
                     live_jobs(self.root, wait=True)
             finally:
@@ -104,13 +127,18 @@ class Builds:
         with core.lock(lock, pass_fds=place_fds) as acquired:
             if not acquired or self.stopped():
                 return False
+            if any((lock.parent / flag).exists() for flag in ("PAUSE", "CANCEL")):
+                return False
+            # Charge before spawn so a lost parent cannot erase an empty attempt.
+            claim.update(launch_attempts=self.attempts(claim) + 1, launch_version=self.version(job))
+            core.save(self.root / "claims" / (job + ".json"), claim)
             child = subprocess.Popen(
                 [sys.executable, "-I", str(Path(__file__).resolve()), cfg["config_path"], job,
                  self.worker.binding if self.worker else "", *map(str, place_fds)],
                 pass_fds=tuple(place_fds), start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            self.children.append(child)
+            self.children.append((child, job))
             self.live[job] = claim["issue"]
             return True
 

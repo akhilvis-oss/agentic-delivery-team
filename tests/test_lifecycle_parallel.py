@@ -467,3 +467,177 @@ def test_sync_only_reports_its_own_rejections(tmp_path):
     with pytest.raises(core.TransitionRejected):
         core.flush(cfg, hub.client())
     assert core.read(bad)["status"] == "conflict"
+
+
+def fake_builds(monkeypatch, launches, *, stopping=False):
+    def start(cmd, **kwargs):
+        launches.append(int(cmd[4].split("-")[1]))
+        return SimpleNamespace(poll=lambda: None if stopping else 1, wait=lambda: -15 if stopping else 1)
+
+    monkeypatch.setattr(parallel, "subprocess", SimpleNamespace(Popen=start, DEVNULL=subprocess.DEVNULL))
+
+
+def test_empty_builds_yield_to_new_work_and_stop_after_two_retries(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    for number in (1, 2, 3):
+        approved(hub, number, str(number))
+    launches = []
+    fake_builds(monkeypatch, launches)
+    for poll in range(6):
+        cfg.pop("_builds", None)  # Lose every child handle on restart.
+        service.poll(cfg, hub.client(), full_list=True)
+        if poll == 1:
+            assert 3 in launches
+            close(hub, 3)
+    for number in (1, 2):
+        assert launches.count(number) == 3
+        assert core.state(hub.issues[number]) == "blocked"
+        notices = [c["body"] for c in hub.comments_by_issue[number] if "without saving" in c["body"]]
+        assert len(notices) == 1 and "re-approve" in notices[0] and str(tmp_path) not in notices[0]
+    assert all(c["stage"] == "finished" for c in claims(cfg))
+
+
+def test_shutdown_and_a_new_runner_save_do_not_spend_retries(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    launches = []
+    fake_builds(monkeypatch, launches, stopping=True)
+    builds = cfg["_builds"] = parallel.Builds(cfg)
+    with builds.monitor(True):
+        service.poll(cfg, hub.client(), full_list=True)
+        builds.stopping = True
+    cfg.pop("_builds")
+    fake_builds(monkeypatch, launches)
+    for _ in range(3):
+        service.poll(cfg, hub.client(), full_list=True)
+    assert launches == [1] * 4
+    task = next((Path(cfg["state_dir"]) / "jobs").glob("*/runner-state/tasks/*.json"))
+    core.save(task, dict(core.read(task), updated_at=core.now()))
+    for _ in range(4):
+        service.poll(cfg, hub.client(), full_list=True)
+    assert launches == [1] * 7 and core.state(hub.issues[1]) == "blocked"
+
+
+def test_dependency_conflict_waits_for_the_affected_runner(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    approved(hub, 1, "one")
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+    claim, = claims(cfg)
+    path = Path(cfg["state_dir"]) / "claims" / (claim["job"] + ".json")
+    add(hub, 3, "**Files:** three\n## Dependencies\nDepends on #1.")
+    decide = core.decision_records
+
+    def conflict(cfg, client, issue, *args, **kwargs):
+        if issue["number"] == 1 and not kwargs.get("ignore_conflicts"):
+            raise core.WorkflowRecordConflict(1, claim["event"])
+        return decide(cfg, client, issue, *args, **kwargs)
+
+    monkeypatch.setattr(core, "decision_records", conflict)
+    lock = Path(claim["config"]).parent / "runner-state" / "runner.lock"
+    with core.lock(lock) as acquired:
+        assert acquired
+        service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+        assert core.read(path) == claim
+        core.save(path, dict(claim, head="a" * 40))
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+    saved = core.read(path)
+    assert saved["error"] == "workflow_record_conflict" and saved["head"] == "a" * 40
+
+
+def test_label_change_defers_only_its_own_outbox_until_stable(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    hub.issue(1, "draft")
+    hub.issues[1]["labels"].append({"name": "status:dispatched"})
+    hub.issue(2, "draft")
+    approved(hub, 3, "three")
+    pending = [rejected(cfg, job=job) for job in ("first", "second")]
+    other = rejected(cfg, issue=2)
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+    assert all(core.read(p)["status"] == "pending" for p in pending)
+    assert core.read(other)["status"] == "conflict" and started(cfg) == [3]
+    with pytest.raises(core.StatusLabelError):
+        core.flush(dict(cfg, max_parallel_stories=1), hub.client())
+    for labels in ([], [{"name": "status:unknown"}]):
+        hub.issues[1]["labels"] = labels
+        with pytest.raises(core.StatusLabelError):
+            core.flush(cfg, hub.client())
+    hub.issues[1]["labels"] = [{"name": "status:draft"}]
+    service.flush_outbox(cfg, hub.client())
+    assert any(core.read(p)["status"] == "conflict" for p in pending)
+
+
+@pytest.mark.parametrize("action", ["run-once", "enqueue-only"])
+def test_only_parallel_dispatch_commands_share_service_exclusion(tmp_path, monkeypatch, action):
+    cfg, _, _ = configured_service(tmp_path, monkeypatch)
+    args = ["--config", cfg["config_path"]]
+    calls = []
+    monkeypatch.setattr(service, "run_loop", lambda *a, **kw: calls.append(a[2]))
+    with core.lock(Path(cfg["state_dir"]) / "serve.lock") as held:
+        assert held
+        save_config(dict(cfg, max_parallel_stories=2))
+        assert service.main([*args, "status"]) == 0
+        with pytest.raises(core.Unavailable, match="already running"):
+            service.main([*args, action])
+        assert not calls
+        save_config(dict(cfg, max_parallel_stories=1))
+        assert service.main([*args, action]) == 0 and calls == [action]
+
+
+@pytest.mark.parametrize("scope", [
+    "src/{parser,lexer}.py", "src/]", "src/@(parser|lexer)", "src/!parser",
+    "src/a\n  **Files:** src/b", "src/a\n\t**Files:** src/b",
+])
+def test_pattern_or_indented_duplicate_runs_alone(scope):
+    assert parallel.files("**Files:** " + scope) == ["*"]
+
+
+def test_shared_place_wait_clears_former_overlap(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    approved(hub, 1, "same")
+    approved(hub, 2, "same")
+    with pipe() as (fd, _), ExitStack() as held:
+        worker = cfg["_supervisor"] = supervisor.Worker(fd, tmp_path / "places", 1, "here")
+        service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+        assert service.queue_waiting(cfg) == {2: {"story": 1}}
+        close(hub, 1)
+        assert worker.acquire(held)
+        service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+        assert not service.queue_waiting(cfg) and core.state(hub.issues[2]) == "approved"
+
+
+@pytest.mark.parametrize("scope", [None, "one, two"])
+def test_oldest_waiter_gets_its_files_before_later_ordinary_approvals(tmp_path, monkeypatch, scope):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 3
+    approved(hub, 1, "one")
+    approved(hub, 2, scope)
+    approved(hub, 3, "two")
+    approved(hub, 4, "high")
+    priority(hub, 4, "owner")
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+    assert sorted(started(cfg)) == [1, 4]
+    assert service.queue_waiting(cfg)[3] == {"story": 2}
+    close(hub, 1)
+    close(hub, 4)
+    service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
+    assert sorted(started(cfg)) == [1, 2, 4]
+
+
+def test_stop_during_fetch_leaves_dispatch_unpublished(tmp_path, monkeypatch):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
+    cfg["max_parallel_stories"] = 2
+    fetch = service.fetch_target
+
+    def stopping(cfg):
+        cfg["_builds"].stopping = True
+        return fetch(cfg)
+
+    monkeypatch.setattr(service, "fetch_target", stopping)
+    service.poll(cfg, hub.client(), full_list=True)
+    assert core.state(hub.issues[1]) == "approved"
+    assert claims(cfg)[0]["stage"] == "claimed" and not started(cfg)
+    assert not list((Path(cfg["state_dir"]) / "outbox").glob("*.json"))

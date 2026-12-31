@@ -67,6 +67,10 @@ class StatusLabelError(ValueError):
     """An issue has no unambiguous known lifecycle state."""
 
 
+class StatusChanging(StatusLabelError):
+    """The new status may have been added before removal of the old one."""
+
+
 class Unavailable(RuntimeError):
     pass
 
@@ -406,6 +410,8 @@ def status_labels(issue):
 
 def state(issue):
     statuses = status_labels(issue)
+    if len(statuses) == len(set(statuses)) == 2 and all(s[7:] in STATUS_NAMES for s in statuses):
+        raise StatusChanging("Issue needs exactly one known status label")
     if len(statuses) != 1 or statuses[0][7:] not in STATUS_NAMES:
         raise StatusLabelError("Issue needs exactly one known status label")
     return STATUS_NAMES[statuses[0][7:]]
@@ -1982,6 +1988,10 @@ def flush(cfg, client, *, pr_client=None, issue_number=None):
                     except Unavailable:
                         entry["notification_error"] = "owner_notification_failed"
                 save(path, entry)
+            except StatusChanging:
+                if cfg.get("max_parallel_stories", 1) == 1:
+                    raise
+                blocked_issues.add(record["issue"])
             except TransitionRejected as exc:
                 rejections.append(str(exc))
                 blocked_issues.add(record["issue"])
