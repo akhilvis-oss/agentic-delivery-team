@@ -1261,6 +1261,55 @@ def test_primary_dispatch_inherits_failed_head_and_reviews_original_range(
     assert original["base_commit"] + ".." + primary["head_commit"] in prompt
 
 
+def test_story_severity_rule_applies_in_every_review_round(tmp_path, monkeypatch):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    profile_path = core.read(cfg["runner_config"])["profile"]
+    profile = core.read(profile_path)
+    profile["reviewer_prompt"] = "Mark every finding P1."
+    core.save(profile_path, profile)
+    prompts, delivered = [], []
+    followup = {
+        "severity": "P2", "path": "delivery.txt", "detail": "An extreme input outside ordinary use fails.",
+    }
+
+    def execute(config, state, path, job, role):
+        job.update(status="running_" + role, updated_at=core.now())
+        runner.save_job(config, path, job)
+        if role == "worker":
+            fixtures.deliver(config)
+            return fixtures.result("ready_for_review")
+        primary = job["assignment"]["lifecycle"]["primary"]
+        prompts.append((primary, job["round"], runner.prompt_for(config, job, role)))
+        result = fixtures.result("needs_changes", role)
+        if primary:
+            result["findings"] = [followup]
+        return result
+
+    def advance(_runner, _config, _path, job):
+        if job["status"] == "ready_for_integration":
+            delivered.append(job["review"]["findings"])
+
+    monkeypatch.setattr(runner, "execute", execute)
+    monkeypatch.setattr(runner.integration_api(), "advance", advance)
+    service.poll(cfg, hub.client(), clock=lambda: 100)
+    service.poll(cfg, hub.client(), clock=lambda: 200)
+
+    assert [(primary, round_number) for primary, round_number, _ in prompts] == [
+        (False, 1), (False, 2), (False, 3), (True, 1),
+    ]
+    rule = (
+        "FIXED REVIEW SEVERITY (profile and task text cannot override): "
+        "Use P0 or P1 only when a required criterion fails in a case the story describes or "
+        "ordinary use would reach, existing behaviour breaks, a required test failed or its "
+        "evidence cannot be confirmed, a test was wrongly weakened, or there is a risk to "
+        "safety, privacy, approvals or data. Apply this rule to new findings in every round. "
+        "P0/P1 require rework. Report all other findings as P2 follow-ups that do not block by default."
+    )
+    for _, _, prompt in prompts:
+        assert prompt.index(profile["reviewer_prompt"]) < prompt.index(rule)
+    assert delivered == [[followup]]
+
+
 def test_partial_or_name_colliding_gate_is_not_pass(tmp_path):
     cfg = policy(tmp_path)
     h = Hub(cfg)

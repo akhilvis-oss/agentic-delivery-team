@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 import urllib.error
 from urllib.parse import unquote
 
@@ -279,6 +280,144 @@ def test_guard_restores_unknown_encoded_status_through_real_writer(tmp_path):
     assert sum("The guard restored" in c["body"] for c in client.comments(1)) == 1
 
 
+@pytest.mark.parametrize("timing", ["between_label_writes", "after_history_read"])
+def test_guard_leaves_completed_runner_change_alone(tmp_path, guard_wait, timing):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="in-review")
+    client = hub.client("workflow")
+    history = client.events(1)
+    hub.event(1, "changes-requested", "runner")
+    if timing == "between_label_writes":
+        issue["labels"].append({"name": "status:in-review"})
+        guard_wait.side_effect = lambda: issue["labels"].remove({"name": "status:in-review"})
+    else:
+        # The first issue read already shows the change missing from history.
+        client.events = Mock(side_effect=[history, client.events(1)])
+
+    assert not core.guard_issue(cfg, client, 1)
+    guard_wait.assert_called_once_with()
+    assert names(hub) == {"status:changes-requested"}
+    assert hub.calls == []
+    assert hub.comments_by_issue[1] == []
+
+
+@pytest.mark.parametrize("problem", ["persistent_pair", "unauthorized", "unauthorized_removed"])
+def test_guard_still_explains_invalid_changes(tmp_path, guard_wait, problem):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="in-review")
+    if problem == "persistent_pair":
+        hub.event(1, "changes-requested", "runner")
+        issue["labels"].append({"name": "status:in-review"})
+        expected = "changes-requested"
+    else:
+        hub.event(1, "changes-requested", "product")
+        expected = "in-review"
+        if problem == "unauthorized_removed":
+            # The old permitted runner event cannot excuse the intervening addition.
+            guard_wait.side_effect = lambda: issue.update(labels=[{"name": "status:in-review"}])
+
+    assert core.guard_issue(cfg, hub.client("workflow"), 1)
+    guard_wait.assert_called_once_with()
+    assert names(hub) == {"status:" + expected}
+    notice, = hub.comments_by_issue[1]
+    assert "The guard restored the last permitted status" in notice["body"]
+
+
+def test_only_the_configured_runner_gets_a_quiet_recheck(tmp_path, guard_wait):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="in-review")
+    hub.event(1, "accepted", "owner")
+    issue["labels"].append({"name": "status:in-review"})
+    guard_wait.side_effect = lambda: issue["labels"].remove({"name": "status:in-review"})
+
+    assert core.guard_issue(cfg, status_client(hub), 1)
+    guard_wait.assert_called_once_with()
+    assert names(hub) == {"status:accepted"}
+    notice, = hub.comments_by_issue[1]
+    assert "The guard restored the last permitted status" in notice["body"]
+
+
+@pytest.mark.parametrize("failed_read", ["events", "issue"])
+def test_guard_cannot_restore_from_stale_reads(tmp_path, guard_wait, failed_read):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    hub.issue(state="in-review")
+    hub.event(1, "changes-requested", "product")
+    client = hub.client("workflow")
+    guard_wait.side_effect = lambda: setattr(client, failed_read, Mock(side_effect=core.Unavailable))
+
+    with pytest.raises(core.Unavailable):
+        core.guard_issue(cfg, client, 1)
+    guard_wait.assert_called_once_with()
+    assert hub.calls == []
+    assert hub.comments_by_issue[1] == []
+
+
+def test_old_runner_change_cannot_excuse_a_status_put_back(tmp_path, guard_wait):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="committed")
+    hub.event(1, "in-review", "runner")
+    client = hub.client("workflow")
+    history = client.events(1)
+    removed = dict(history[-1], id=int(history[-1]["id"]) + 1, event="unlabeled")
+    client.events = Mock(return_value=[*history, removed])
+    assert core.canonical_state(cfg, history)[0] == "in-review"
+    issue["labels"] = []
+    # The label is back, but the history doesn't show yet who added it.
+    guard_wait.side_effect = lambda: issue.update(labels=[{"name": "status:in-review"}])
+
+    assert core.guard_issue(cfg, client, 1)
+    notice, = hub.comments_by_issue[1]
+    assert "The guard restored the last permitted status" in notice["body"]
+
+
+def test_failed_recheck_keeps_the_owner_notification(tmp_path, guard_wait):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="in-review")
+    hub.event(1, "blocked", "owner")
+    issue["labels"].append({"name": "status:in-review"})
+    client = hub.client("workflow")
+    client.notify = Mock()
+    guard_wait.side_effect = lambda: setattr(client, "events", Mock(side_effect=core.Unavailable))
+
+    with pytest.raises(core.Unavailable):
+        core.guard_issue(cfg, client, 1)
+    client.notify.assert_called_once_with(1)
+
+
+def test_guard_honours_owner_withdrawal_during_wait(tmp_path, guard_wait):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state="in-review")
+    hub.event(1, "changes-requested", "runner")
+    issue["labels"].append({"name": "status:in-review"})
+
+    def withdraw():
+        hub.event(1, "draft", "owner")
+        issue["labels"].append({"name": "status:changes-requested"})
+
+    guard_wait.side_effect = withdraw
+    assert core.guard_issue(cfg, hub.client("workflow"), 1)
+    guard_wait.assert_called_once_with()
+    assert names(hub) == {"status:draft"}
+    assert hub.comments_by_issue[1] == []
+
+
+def test_matching_status_needs_one_read_and_no_wait(tmp_path, guard_wait):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    hub.issue(state="in-review")
+    client = Mock(wraps=hub.client("workflow"))
+    assert not core.guard_issue(cfg, client, 1)
+    guard_wait.assert_not_called()
+    assert client.method_calls == [call.events(1), call.issue(1)]
+
+
 @pytest.mark.parametrize("mode", ["guard_during_add", "failed_removal"])
 def test_two_label_moment_recovers_same_target_with_one_restoration(tmp_path, mode):
     cfg = policy(tmp_path)
@@ -337,7 +476,7 @@ def test_restoration_readback_keeps_safe_none_without_a_match(tmp_path, readback
         nonlocal reads
         reads += 1
         history = events(number)
-        if reads == 2:
+        if reads == 3:  # Initial history, mismatch recheck, then restoration readback.
             if readback == "outage":
                 raise core.Unavailable("readback unavailable")
             return history + [
