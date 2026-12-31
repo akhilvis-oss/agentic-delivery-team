@@ -93,6 +93,17 @@ def test_agent_compatibility_notice_adds_only_fixed_hint(tmp_path):
     assert HINT not in other
 
 
+@pytest.mark.parametrize('role', ['worker', 'reviewer'])
+def test_role_compatibility_notice_names_role_and_adds_fixed_hint(tmp_path, role):
+    cause = runner.block_reason(role + '_compatibility')['reason']
+    cfg, _, _, record, body = sent_notice(tmp_path, cause)
+    assert body.startswith(f'Needs a fix: {role.capitalize()} agent compatibility check failed.\n\n{HINT}\n\n')
+    assert cause not in json.dumps(record)
+    tampered = core.notice_body(cfg, None, {'record': record, 'notice_context': {
+        'prerequisite_cause': cause + '\nUNTRUSTED-DIAGNOSTIC'}})
+    assert tampered == core.stop_notice('prerequisite_failed', core.record_body(record))
+
+
 def cli_config(cfg, code):
     cfg['agent'] = fixtures.agent_config(sys.executable)
     cfg['agent']['version_command'] = [sys.executable, '-c', code]

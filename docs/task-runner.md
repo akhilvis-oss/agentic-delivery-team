@@ -110,6 +110,42 @@ Command/flag placeholders are `{worktree}`, `{agent_home}`, `{model}`, `{prompt_
 3. Replace `<ACCEPTED_AGENT_VERSION_REGEX>` in the private config with a regex from the confirmed executable's entire stripped `--version` output. Escape metacharacters and encode the pattern as a JSON string. Anchors are optional because the pattern must match the entire output. Keep the output private. An unfilled placeholder stops the first story with `prerequisite_failed` before any model call.
 4. Run the [compatibility check](#upgrading-your-coding-agent) before real work. The runner needs the [agent contract](#agent-contract-and-configuration); Codex's `exec --output-schema --output-last-message` is one way to meet it.
 
+### Use a different agent for reviews
+
+To use a second CLI, add this top-level entry to your private runner config.
+Replace the placeholders with your program's actual arguments and settings.
+
+```json
+{
+  "reviewer_agent": {
+    "agent_home": "<ABSOLUTE_PRIVATE_REVIEWER_HOME>",
+    "command": ["<ABSOLUTE_REVIEWER_EXECUTABLE>", "{role_flags}", "--model", "{model}", "--output", "{output_file}"],
+    "version_command": ["<ABSOLUTE_REVIEWER_EXECUTABLE>", "--version"],
+    "version_pattern": "<ACCEPTED_REVIEWER_VERSION_REGEX>",
+    "reviewer_flags": ["<READ_ONLY_FLAG>"],
+    "environment": {"REVIEWER_HOME": "{agent_home}"}
+  }
+}
+```
+
+Builds use `agent`. Readiness and review use `reviewer_agent` with the existing
+`reviewer_model`. **Supply genuinely read-only flags for that CLI.** The runner
+cannot infer what a flag permits. It still checks the worktree fingerprint,
+validates the result and enforces the phase time limit.
+
+Use a dedicated reviewer home outside the worktree, separate from `state_dir`
+and the worker's home. Sign in there and replace `REVIEWER_HOME` with the
+variable your CLI uses. In reviewer templates, `{agent_home}` refers to this
+directory. The reviewer gets its own private `HOME` under
+`<state_dir>/reviewer-cli-home`. Both programs share the top-level
+`auth_exit_codes` and `quota_exit_codes`.
+
+The runner and doctor check both programs against their own version patterns.
+If either fails before a build, the runner starts no build session and names
+the failing role in the job and receipt. Omit `reviewer_agent` to keep using
+`agent` for every phase. Saved jobs need no migration. Pool slots keep their
+own agent settings.
+
 ### Migration and CLI upgrades
 
 Stop the runner and reconcile any active/interrupted job before updating. Replace old `codex_bin`/`codex_home` settings with `agent` and `agent_home` from the example, populate private executable paths and model/identity placeholders, remove `worker_thread_id`, and remove or set `worker_start: new`. Legacy configurations are rejected rather than silently reinterpreted. Do not delete job/receipt records; old managed-thread files are simply unused. This configuration migration and removal of resume/fork are approved scope for #18.
@@ -149,6 +185,14 @@ This is separate from worker/reviewer correction rounds and the phase timeout.
 The worker reports `ready_for_review` only after required checks pass. An
 unavailable environment, dependency or tool stops immediately; exhausted attempts
 or unrelated failures also stop with `blocked` and the `blocked_check` category.
+
+One exception applies when the sandbox clearly refused an operation an existing
+test needs and the runner's required commands include that test. If either is
+uncertain, the worker stops. Otherwise it runs the remaining tests, lists the
+affected tests in `limitations` and may report `ready_for_review` if all other
+checks pass. The reviewer raises a P1 unless the evidence confirms the commands
+cover those tests and none were skipped. The runner's required run must pass.
+
 The worker must never install dependencies, substitute configured tools, change
 test configuration to pass, or delete, skip or weaken tests to make a check pass.
 Only remove a test when the story removes the behaviour it covers. The bound is a prompt rule,

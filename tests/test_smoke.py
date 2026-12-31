@@ -397,7 +397,8 @@ def test_open_scratch_work_refuses_start(tmp_path, monkeypatch, busy):
 
 
 def test_all_status_text_is_public_and_fits_github():
-    for category in [*core.STOP_REASONS, "timeout", "cleanup_failed", "PRIVATE-DETAIL"]:
+    for category in [*core.STOP_REASONS, "timeout", "cleanup_failed", "PRIVATE-DETAIL",
+                     "child_stopped_startup", "child_stopped_after_poll"]:
         for stage in range(7):
             text = smoke.description("a" * 24, False, stage, category)
             assert not list(private_content.scan_text(text))
@@ -596,6 +597,64 @@ def test_failure_diagnosis_stays_local(tmp_path, monkeypatch, capsys):
     assert "local detail" not in captured.out
     status = client.calls[-1][2]
     assert status["description"] == "FAIL; furthest=admission; next=approval; stop=unavailable."
+
+
+@pytest.mark.parametrize("phase,code,category,error,function", [
+    ("before-loop", 1, "child_stopped_startup", "ValueError", "load_settings"),
+    ("first-poll", 2, "child_stopped_startup", "RuntimeError", "poll"),
+    ("later-poll", 3, "child_stopped_after_poll", "RuntimeError", "poll"),
+    ("log-fallback", 4, "child_stopped_after_poll", "ValueError", "load_settings"),
+    ("bad-state", 0, "child_stopped_startup", "unknown", "unknown"),
+    ("cleanup-error", -9, "cleanup_failed", "unknown", "unknown"),
+])
+def test_early_child_exit_reports_private_reason_and_public_phase(
+        tmp_path, monkeypatch, capsys, phase, code, category, error, function):
+    cfg, client, child, stopped = run_setup(tmp_path, monkeypatch, (1, False, "pending"))
+    child.poll = lambda: code
+    client.cleanup_refused = phase == "cleanup-error"
+
+    def start(install, config_path, env):
+        root = config_path.parent
+        state = root / "state"
+        if phase in {"first-poll", "later-poll"}:
+            core.save(state / "service-error.json", {"exception_class": "RuntimeError", "function": "poll"})
+        if phase in {"later-poll", "log-fallback"}:
+            core.save(state / "heartbeat.json", {"last_poll": 123.5})
+        if phase == "bad-state":
+            core.save(state / "heartbeat.json", {"last_poll": False})
+            (state / "service-error.json").write_text("{")
+        log = "synthetic output with MADE-UP-SECRET\n"
+        if phase == "log-fallback":
+            core.save(state / "service-error.json", {
+                "exception_class": ["invalid"], "function": "invalid\nMADE-UP-SECRET"})
+            log += "earlier output\n" * 5000
+        if phase in {"before-loop", "first-poll", "later-poll", "log-fallback"}:
+            log += ('Traceback (most recent call last):\n'
+                    '  File "example.py", line 1, in earlier\n'
+                    'KeyError: earlier error\n\n'
+                    'During handling of the above exception, another exception occurred:\n\n'
+                    'Traceback (most recent call last):\n'
+                    '  File "example.py", line 2, in main\n'
+                    '  File "/fictional/settings.py", line 3, in load_settings\n'
+                    '    raise ValueError(detail)\n'
+                    'ValueError: MADE-UP-SECRET\n')
+        (root / "candidate.log").write_text(log)
+        return child
+
+    monkeypatch.setattr(smoke, "start_child", start)
+    completed = []
+    assert smoke.run(cfg, "main", completed=lambda *args: completed.append(args)) == 1
+    assert stopped == [child]
+    assert ("PATCH", "/issues/1", {"state": "closed"}) in client.calls
+    captured = capsys.readouterr()
+    log, = (tmp_path / "failed-runs").glob("*/candidate.log")
+    assert f"exit_code={code}; exception_class={error}; function={function}; log={log}" in captured.err
+    assert "MADE-UP-SECRET" not in captured.err and "/fictional/" not in captured.err
+    expected = f"FAIL; furthest=approval; next=build; stop={category}."
+    assert captured.out == f"smoke/{cfg['agent_name']}: {expected}\n"
+    assert completed == [("a" * 40, "failure", expected)]
+    assert client.calls[-1] == ("POST", "/statuses/" + "a" * 40, {
+        "context": "smoke/" + cfg["agent_name"], "state": "failure", "description": expected})
 
 
 @pytest.mark.parametrize("target", ["blocked", "needs-owner"])

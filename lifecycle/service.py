@@ -912,6 +912,13 @@ def heavy_story(task):
     return "**Load:** heavy" in task.splitlines()
 
 
+TOOL_WAITS = {
+    "agent": "The agent program is unavailable.",
+    "version": "The agent version check failed.",
+    "test": "A required test program is unavailable.",
+}
+
+
 def queue_waiting(cfg):
     """Status/digest reads existing queue state without creating any files."""
     core.validate_state(cfg)
@@ -923,15 +930,21 @@ def queue_waiting(cfg):
             continue
         if number not in latest or claim.get("event", 0) > latest[number].get("event", 0):
             latest[number] = claim
-    return {n: c["waiting"] for n, c in latest.items()
-            if c.get("stage") == "claimed" and isinstance(c.get("waiting"), dict)
-            and len(c["waiting"]) == 1
-            and next(iter(c["waiting"])) in {"dependency", "story"}
-            and type(next(iter(c["waiting"].values()))) is int
-            and next(iter(c["waiting"].values())) > 0}
+    result = {}
+    for number, claim in latest.items():
+        waiting = claim.get("waiting")
+        if claim.get("stage") != "claimed" or not isinstance(waiting, dict) or len(waiting) != 1:
+            continue
+        kind, target = next(iter(waiting.items()))
+        if ((kind in {"dependency", "story"} and type(target) is int and target > 0)
+                or (kind == "tool" and isinstance(target, str) and target in TOOL_WAITS)):
+            result[number] = waiting
+    return result
 
 
 def queue_wait_text(number, waiting):
+    if "tool" in waiting:
+        return f"#{number}: waiting for a tool. " + TOOL_WAITS[waiting["tool"]]
     target = next(iter(waiting.values()))
     return (f"#{number}: waiting for #{target}" if "dependency" in waiting
             else f"#{number}: waiting for the story in progress, #{target}")
@@ -1315,6 +1328,44 @@ def cancel_waiting(cfg, client, claims, issues, failed, skipped, *, pr_client=No
             cancel_waiting_claim(cfg, client, claim, pr_client=pr_client)
 
 
+def tool_wait(cfg, runner, template):
+    """Check only programs that can be resolved before the story worktree exists."""
+    config = dict(template, worktree=cfg["repository_root"])
+    options = runner.verification_options(config)
+    if options:
+        commands = [args for args in options["commands"]
+                    if "/" not in args[0] or os.path.isabs(args[0])]
+        if commands:
+            config["verification"] = dict(options, commands=commands)
+            try:
+                runner.verification_commands(config)
+            except runner.CommandUnavailable:
+                return "test"
+    if any("{worktree}" in config["agent"][key][0] for key in ("command", "version_command")):
+        return None
+    if reviewer := runner.reviewer_settings(config):
+        agent = reviewer["agent"]
+        if any("worktree" in runner.template_fields(arg)
+               for arg in [agent["command"][0], *agent["version_command"]]):
+            # Keep the worker preflight, leaving the reviewer check to the runner.
+            config.pop("reviewer_agent")
+    with tempfile.TemporaryDirectory(dir=cfg["state_dir"]) as state:
+        config["state_dir"] = state
+        try:
+            runner.check_cli(config)
+        except runner.CommandUnavailable:
+            return "agent"
+        except runner.Blocked as exc:
+            if getattr(exc, "blocked_reason", None) in (
+                runner.block_reason("agent_compatibility"),
+                runner.block_reason("worker_compatibility"),
+                runner.block_reason("reviewer_compatibility"),
+            ):
+                return "version"
+            raise
+    return None
+
+
 def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
          pending_hook=None, full_list=False, pr_client=None):
     if pr_client is not None:
@@ -1638,6 +1689,11 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     if "delivery_settings" not in claim:
                         claim["delivery_settings"] = template["integration"]
                         core.save(path, claim)
+                    tool = tool_wait(cfg, runner, template)
+                    if tool:
+                        claim["waiting"] = {"tool": tool}
+                        core.save(path, claim)
+                        continue
                     if claim.get("continued_from"):
                         if "review_base" not in claim:
                             try:

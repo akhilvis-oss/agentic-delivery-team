@@ -78,6 +78,8 @@ BLOCK_REASONS = {
     "continuation_not_applied": ("continuation_not_applied", "The continued commit is missing from the built head."),
     "command_preflight": ("prerequisite_failed", "Configured command program unavailable or not executable."),
     "agent_compatibility": ("prerequisite_failed", "Agent compatibility check failed."),
+    "worker_compatibility": ("prerequisite_failed", "Worker agent compatibility check failed."),
+    "reviewer_compatibility": ("prerequisite_failed", "Reviewer agent compatibility check failed."),
     "assignment_preflight": ("prerequisite_failed", "Assignment safety preflight failed."),
     "required_checks": ("prerequisite_failed", "Runner required checks unavailable or failed."),
     "worker_reported_blocked": ("worker_reported_blocked", "Worker reported a required check or prerequisite blocked; owner reconciliation required."),
@@ -181,6 +183,19 @@ def git(config, *args):
     return trusted_git(config, *args).decode().rstrip("\n")
 
 
+def reviewer_settings(config, role="reviewer"):
+    """Return a separate review configuration only for non-pool read-only phases."""
+    if (role not in {"reviewer", "readiness"} or "reviewer_agent" not in config
+            or config.get("pool_slot") or config.get("phase_context")):
+        return None
+    reviewer = config["reviewer_agent"]
+    if not isinstance(reviewer, dict):
+        raise ValueError("reviewer_agent must be an object")
+    agent = reviewer.copy()
+    home = agent.pop("agent_home", None)
+    return {**config, "agent": agent, "agent_home": home}
+
+
 def environment(config):
     # Shared with trusted Git; agent CLI HOME is selected separately.
     env = {k: v for k, v in os.environ.items()
@@ -193,9 +208,11 @@ def environment(config):
     return env
 
 
-def agent_environment(config):
-    env = environment(config)
-    env["HOME"] = str(private_dir(Path(config["state_dir"]) / "agent-cli-home"))
+def agent_environment(config, role="worker"):
+    reviewer = reviewer_settings(config, role)
+    env = environment(reviewer or config)
+    home = "reviewer-cli-home" if reviewer else "agent-cli-home"
+    env["HOME"] = str(private_dir(Path(config["state_dir"]) / home))
     return env
 
 
@@ -239,6 +256,16 @@ def load_profile(path):
     return profile
 
 
+def validate_private_paths(config):
+    worktree = Path(config["worktree"]).resolve()
+    for key in ("state_dir", "agent_home"):
+        location = Path(config[key]).resolve()
+        if location == worktree or worktree in location.parents:
+            raise ValueError("Private state and agent home must be outside the worktree")
+    if Path(config["state_dir"]).resolve() == Path(config["agent_home"]).resolve():
+        raise ValueError("Agent home and runner state must be separate directories")
+
+
 def load_config(path, *, build_user=None, verification_scratch_dir=None,
                 lifecycle_sync_job=None, lifecycle_sync_check=None, data=None):
     config = read(path) if data is None else dict(data)
@@ -256,13 +283,7 @@ def load_config(path, *, build_user=None, verification_scratch_dir=None,
     for key in ("worktree", "state_dir", "agent_home", "profile"):
         if not Path(config[key]).is_absolute():
             raise ValueError("Config paths must be absolute")
-    worktree = Path(config["worktree"]).resolve()
-    for key in ("state_dir", "agent_home"):
-        location = Path(config[key]).resolve()
-        if location == worktree or worktree in location.parents:
-            raise ValueError("Private state and agent home must be outside the worktree")
-    if Path(config["state_dir"]).resolve() == Path(config["agent_home"]).resolve():
-        raise ValueError("Agent home and runner state must be separate directories")
+    validate_private_paths(config)
     if config["branch"] in {"main", "master"}:
         raise ValueError("Runner requires a feature branch")
     if type(config.get("max_rounds", 2)) is not int or not 1 <= config.get("max_rounds", 2) <= 2:
@@ -755,6 +776,19 @@ def validate_agent(config):
     if (config.get("worker_start", "new") != "new" or "worker_thread_id" in config
             or "codex_home" in config or "codex_bin" in config):
         raise Blocked("Fresh sessions only; migrate legacy agent configuration; resume/fork deferred")
+    validate_agent_definition(config)
+    if reviewer := reviewer_settings(config):
+        home = reviewer["agent_home"]
+        if (not isinstance(home, str) or not home.strip() or "<" in home
+                or not Path(home).is_absolute() or Path(home).is_symlink()):
+            raise ValueError("Reviewer agent_home must be an absolute private directory")
+        validate_private_paths(reviewer)
+        if Path(home).resolve() == Path(config["agent_home"]).resolve():
+            raise ValueError("Worker and reviewer homes must be separate directories")
+        validate_agent_definition(reviewer)
+
+
+def validate_agent_definition(config):
     agent = config.get("agent")
     required = {"command", "version_command", "version_pattern"}
     if (not isinstance(agent, dict) or not required <= set(agent)
@@ -807,17 +841,32 @@ def compatibility_failure(message, version=""):
 
 def check_cli(config):
     validate_agent(config)
+    reviewer = reviewer_settings(config)
+    versions = {}
+    for role in (("worker", "reviewer") if reviewer else ("worker",)):
+        try:
+            versions[role] = probe_cli(config, role)
+        except Blocked as exc:
+            if reviewer:
+                exc.blocked_reason = block_reason(role + "_compatibility")
+            raise
+    return versions["worker"]
+
+
+def probe_cli(config, role):
+    settings = reviewer_settings(config, role) or config
+    agent = settings["agent"]
     for key in ("command", "version_command"):
-        resolve_program(expand(config["agent"][key][0], config), config, key)
-    args = [expand(arg, config) for arg in config["agent"]["version_command"]]
+        resolve_program(expand(agent[key][0], settings), config, key)
+    args = [expand(arg, settings) for arg in agent["version_command"]]
     try:
-        result = subprocess.run(args, cwd=config["worktree"], env=agent_environment(config),
+        result = subprocess.run(args, cwd=config["worktree"], env=agent_environment(config, role),
                                 capture_output=True, text=True, timeout=10, check=True)
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         raise compatibility_failure("Agent CLI version probe failed; no model call made",
                                     getattr(exc, "stdout", "")) from exc
     version = result.stdout.strip()
-    if not version or not re.fullmatch(config["agent"]["version_pattern"], version):
+    if not version or not re.fullmatch(agent["version_pattern"], version):
         raise compatibility_failure("Unsupported agent CLI; version output does not match configured pattern",
                                     version)
     return version
@@ -977,6 +1026,7 @@ def fingerprint(config):
 
 def command(config, role, output, output_schema, prompt_file):
     validate_agent(config)
+    config = reviewer_settings(config, role) or config
     if role == "readiness":
         role = "reviewer"
     phase = dict(model=config[f"{role}_model"], output_file=str(output),
@@ -1071,6 +1121,27 @@ LIFECYCLE_NOTES = {
 }
 
 
+SANDBOX_NOTES = {
+    "worker": (
+        "Sandbox-only exception for existing tests. The error must clearly show that the "
+        "sandbox refused an operation the test needs (for example, Operation not permitted "
+        "when binding a local socket). Confirm that the configured required commands include "
+        "that test. If either is uncertain, stop. Stop as usual for uncovered tests and "
+        "all other existing failures. Only for these sandbox-only failures, disregard "
+        "the rules to stop when a check cannot run or on unrelated failures. "
+        "Continue the build, run the other tests and list every affected test name and "
+        "the sandbox restriction in limitations for the reviewer. Do not skip, delete, "
+        "weaken or rewrite tests to work around the restriction. You may report ready_for_review "
+        "despite these failures with failed_tests set to null if all other required checks pass."
+    ),
+    "reviewer": (
+        "For each sandbox-only failure in the worker's limitations, verify from the "
+        "runner's evidence that the required commands cover that test and it was not "
+        "skipped. Report a P1 if you cannot confirm both."
+    ),
+}
+
+
 def prompt_for(config, job, role):
     profile = job["assignment"]["profile"]
     if role == "readiness":
@@ -1108,8 +1179,8 @@ def prompt_for(config, job, role):
             "Use the assigned definitions.\n"
             + profile["scope"] + "\n" + profile[f"{role}_prompt"]
             + "\nIMMUTABLE ASSIGNMENT:\n" + job["assignment"]["task_text"])
+    options = verification_options(config)
     if role == "worker":
-        options = verification_options(config)
         if options:
             text += ("\nTRUSTED VERIFICATION CONFIGURATION (private argv data, not shell strings):\n"
                      + json.dumps(verification_commands(config), ensure_ascii=True)
@@ -1156,6 +1227,8 @@ def prompt_for(config, job, role):
                  "This continuation permits one correction round after the initial build and review.")
     if role == "worker":
         note = note.format(worker_check_attempts=worker_check_attempts(config))
+    if options:
+        note += "\n" + SANDBOX_NOTES[role]
     return text + "\n\n" + note + "\nReturn only the supplied result schema.\n"
 
 
@@ -1470,8 +1543,10 @@ def verification_root(config, options):
     worktrees = [Path(row.removeprefix("worktree ")).resolve()
                  for row in trusted_git(config, "worktree", "list", "--porcelain", "-z").decode().split("\0")
                  if row.startswith("worktree ")]
-    roots = worktrees + [Path(p).resolve() for p in
-                         [config["agent_home"], *config.get("_verification_agent_homes", [])]]
+    homes = [config["agent_home"], *config.get("_verification_agent_homes", [])]
+    if reviewer := reviewer_settings(config):
+        homes.append(reviewer["agent_home"])
+    roots = worktrees + [Path(p).resolve() for p in homes]
     if any(path == r or r in path.parents for r in roots):
         raise Blocked("Required-test scratch must be outside worktrees and agent home")
     return path
@@ -1750,7 +1825,7 @@ def execute_phase(config, state, job_path, job, role):
             stderr_fd = os.open(folder / "stderr.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(stdout_fd, "wb") as stdout, os.fdopen(stderr_fd, "wb") as stderr:
                 proc = subprocess.Popen(command(config, role, output, output_schema, prompt_path),
-                                        cwd=config["worktree"], env=agent_environment(config),
+                                        cwd=config["worktree"], env=agent_environment(config, role),
                                         stdin=stdin, stdout=stdout, stderr=stderr,
                                         start_new_session=True, umask=0o077)
                 job["child_pid"] = proc.pid
@@ -2477,6 +2552,8 @@ def main(argv=None):
         build_preflight(config, required=bool(config.get("lifecycle_config")))
         state = private_dir(config["state_dir"])
         private_dir(config["agent_home"])
+        if reviewer := reviewer_settings(config):
+            private_dir(reviewer["agent_home"])
         private_dir(state / "tasks")
         if args.action == "enqueue":
             enqueue(config, args.id, args.task.read_text(), kind=args.kind, base=args.base, head=args.head,

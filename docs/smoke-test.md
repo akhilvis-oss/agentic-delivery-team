@@ -124,6 +124,27 @@ A pass requires GitHub evidence for all six stages: attested approval; dispatch 
 
 An approved label without an approval record for three continuous minutes ends the run with `approval_unrecorded`. The timer clears if the label disappears or the approval record arrives. The harness does not repair missing guard records.
 
+### When the candidate service exits early
+
+The public status distinguishes two cases.
+
+- `stop=child_stopped_startup` means the service stopped before recording its first completed poll. This includes a crash inside the first poll.
+- `stop=child_stopped_after_poll` means the service recorded at least one completed poll before it stopped.
+
+The harness looks for a valid `last_poll` timestamp in the candidate's
+`state/heartbeat.json` only to distinguish these failures. A missing or unreadable
+heartbeat counts as start-up. A cleanup failure still takes precedence in the
+public status.
+
+On local standard error, look for `Smoke child stopped`. It shows the exit code,
+exception class, function and final path to the retained `candidate.log`. The
+harness reads `state/service-error.json` first. For a crash before the loop,
+it looks for the last Python traceback in the final 64 KiB of the log. Missing
+details appear as `unknown`. Keep this line and the log private. Neither is
+included in the commit status or watcher comment.
+
+### Cleanup and exit status
+
 After pass, failure or timeout, the harness attempts to close the story PR and issue, close the candidate's heartbeat report, and delete matching story branches and saved continuation references. After a pass, local installs, state and worktrees disappear with the temporary directory. After a failure, the harness retains that directory, including private state and the child's combined output in `candidate.log`, in a private folder under the operating system's temporary directory, outside the source repositories. It prints the location on local standard error only and keeps the last three failures for the local operating system user. Temporary-directory cleanup by the operating system can remove this evidence; copy it privately elsewhere if longer retention is needed. Cleanup errors make the run fail; reconcile leftover scratch resources manually before retrying. An uncertain issue creation is looked up by its unique run marker and closed without approving or repeating the write. A process crash, machine shutdown or unavailable GitHub can still require manual reconciliation. The harness does not retry ambiguous writes.
 
 Exit status is zero only when every stage and cleanup passed and the commit status was posted. A refused status post prints the result plus a missing/unavailable permission message and exits nonzero. Check the App permission and installation acceptance before retrying. This status remains advisory for adopters. This repository's opt-in main-track upgrader requires a matching success from its configured runner identity before checking and switching.

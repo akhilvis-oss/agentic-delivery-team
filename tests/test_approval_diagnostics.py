@@ -1,8 +1,10 @@
 """Exact approval instants and one bounded scratch-story recovery."""
 
 import copy
+import hashlib
 import io
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -20,6 +22,182 @@ def approval(tmp_path, snapshot=WHEN, latest=WHEN):
     event = dict(action='labeled', label={'name': 'status:approved'},
                  sender={'login': cfg['actors']['owner']}, issue=copy.deepcopy(issue))
     return cfg, hub, event
+
+
+@pytest.mark.parametrize('snapshot', [WHEN, '2026-01-02T09:59:59Z', '2026-01-02T09:59:58Z'])
+def test_approval_within_two_seconds_uses_existing_requests(tmp_path, snapshot):
+    cfg, hub, event = approval(tmp_path, snapshot)
+    client = hub.client('workflow')
+    client.issue = Mock(wraps=client.issue)
+    client.events = Mock(wraps=client.events)
+    client.comments = Mock(wraps=client.comments)
+    core.attest_approval(cfg, client, event)
+    proof, = core.records(cfg, hub.comments_by_issue[1], 1)
+    assert proof['kind'] == 'approval' and proof['event'] == hub.events_by_issue[1][-1]['id']
+    # Includes the existing outbox publication checks.
+    assert (client.issue.call_count, client.events.call_count, client.comments.call_count) == (3, 2, 2)
+    assert [(method, path) for method, path, _ in hub.calls] == [('POST', '/issues/1/comments')]
+    assert not hub.workflow_reads
+
+
+@pytest.mark.parametrize('snapshot', [
+    '2026-01-02T09:59:57Z', '2026-01-02T09:59:57.999Z', '2026-01-02T10:00:01Z',
+])
+def test_approval_outside_one_sided_window_is_ignored(tmp_path, snapshot):
+    cfg, hub, event = approval(tmp_path, snapshot)
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core.attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
+    assert not any(method == 'DELETE' for method, *_ in hub.calls)
+
+
+def test_early_snapshot_requires_unchanged_story(tmp_path):
+    cfg, hub, event = approval(tmp_path, '2026-01-02T09:59:59Z')
+    hub.issues[1]['body'] += ' '
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core.attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
+    assert not any(method == 'DELETE' for method, *_ in hub.calls)
+
+
+@pytest.mark.parametrize('first', [WHEN, '2026-01-02T10:00:01Z'])
+def test_early_snapshot_cannot_choose_between_current_approvals(tmp_path, first):
+    cfg, hub, event = approval(tmp_path, latest=first)
+    hub.event(1, 'approved')['created_at'] = '2026-01-02T10:00:02Z'
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable):
+        core.attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
+
+
+def test_early_snapshot_is_ignored_after_nearby_withdrawn_approval(tmp_path):
+    cfg, hub, event = approval(tmp_path)
+    hub.event(1, 'draft')
+    latest = hub.event(1, 'approved')
+    latest['created_at'] = '2026-01-02T10:00:01Z'
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core.attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
+    assert core.state(client.issue(1)) == 'approved'
+    assert not any(method == 'DELETE' for method, *_ in hub.calls)
+
+
+@pytest.mark.parametrize('first_label_time', [
+    WHEN, '2026-01-02T09:59:59Z', '2026-01-02T09:59:57Z', None, 'malformed',
+])
+@pytest.mark.parametrize('withdrawal', ['draft', 'remove'])
+def test_delayed_withdrawn_approval_cannot_attest_restored_body(tmp_path, first_label_time, withdrawal):
+    cfg, hub, delayed = approval(tmp_path, latest=first_label_time)
+    if first_label_time is None:
+        del hub.events_by_issue[1][0]['created_at']
+    client = hub.client('workflow')
+    issue = hub.issues[1]
+    body_a = issue['body']
+    if withdrawal == 'draft':
+        hub.event(1, 'draft')['created_at'] = '2026-01-02T10:00:01Z'
+    else:
+        hub.event(1, 'approved').update(event='unlabeled', created_at='2026-01-02T10:00:01Z')
+        issue['labels'] = []
+    issue.update(body='Story B', updated_at='2026-01-02T10:00:01Z')
+    latest = hub.event(1, 'approved')
+    latest['created_at'] = issue['updated_at'] = '2026-01-02T10:00:02Z'
+    genuine = dict(delayed, issue=client.issue(1))
+    issue.update(body=body_a, updated_at='2026-01-02T10:00:03Z')
+
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core.attest_approval(cfg, client, delayed)
+    assert not core.records(cfg, client.comments(1), 1)
+    assert core.state(client.issue(1)) == 'approved'
+    core.attest_approval(cfg, client, genuine)
+    proof, = core.records(cfg, client.comments(1), 1)
+    assert proof['event'] == latest['id']
+    assert proof['scope_sha256'] == hashlib.sha256(b'Story B').hexdigest()
+    assert proof['scope_sha256'] != hashlib.sha256(body_a.encode()).hexdigest()
+
+
+@pytest.mark.parametrize('previous', ['draft', 'needs-owner'])
+@pytest.mark.parametrize('snapshot', ['2026-01-02T10:00:59Z', '2026-01-02T10:00:58Z'])
+def test_early_snapshot_records_approval_after_same_second_status_removal(tmp_path, previous, snapshot):
+    cfg = policy(tmp_path)
+    hub = Hub(cfg)
+    issue = hub.issue(state=previous)
+    swap_time = '2026-01-02T10:01:00Z'
+    hub.event(1, previous).update(event='unlabeled', created_at=swap_time)
+    latest = hub.event(1, 'approved')
+    latest['created_at'] = swap_time
+    issue['updated_at'] = snapshot
+    client = hub.client('workflow')
+    event = dict(action='labeled', label=latest['label'], sender=latest['actor'], issue=client.issue(1))
+    core.attest_approval(cfg, client, event)
+    proof, = core.records(cfg, client.comments(1), 1)
+    assert proof['kind'] == 'approval' and proof['event'] == latest['id']
+    assert proof['scope_sha256'] == hashlib.sha256(issue['body'].encode()).hexdigest()
+
+
+@pytest.mark.parametrize('action,label', [('labeled', 'status:custom'), ('unlabeled', 'status:approved')])
+@pytest.mark.parametrize('prior_time', [None, 'malformed', WHEN])
+def test_early_snapshot_must_follow_status_additions_and_approval_removals(tmp_path, action, label, prior_time):
+    cfg, hub, event = approval(tmp_path, latest='2026-01-02T10:00:01Z')
+    # The older event comes last in the response and never changed canonical state.
+    hub.events_by_issue[1].append(dict(
+        id=99, event=action, label={'name': label},
+        actor={'login': cfg['actors']['product']}, created_at=prior_time))
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core.attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
+    assert core.state(client.issue(1)) == 'approved'
+
+
+def test_early_snapshot_is_ambiguous_with_another_actor_two_seconds_before(tmp_path):
+    cfg, hub, event = approval(tmp_path)
+    hub.events_by_issue[1][0].update(actor={'login': cfg['actors']['product']},
+                                     created_at='2026-01-02T09:59:58Z')
+    hub.event(1, 'approved')['created_at'] = '2026-01-02T10:00:01Z'
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core.attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
+    assert core.state(client.issue(1)) == 'approved'
+
+
+@pytest.mark.parametrize('snapshot,latest_time', [
+    ('2026-01-02T10:00:03Z', '2026-01-02T10:00:04Z'),
+    ('2026-01-02T10:01:00Z', '2026-01-02T10:01:01Z'),
+    ('2026-01-02T10:01:00Z', '2026-01-02T10:01:02Z'),
+])
+def test_fresh_early_snapshot_after_withdrawn_approval_outside_window(tmp_path, snapshot, latest_time):
+    cfg, hub, event = approval(tmp_path)
+    hub.event(1, 'draft')['created_at'] = '2026-01-02T10:00:01Z'
+    latest = hub.event(1, 'approved')
+    latest['created_at'] = latest_time
+    hub.issues[1]['updated_at'] = snapshot
+    client = hub.client('workflow')
+    core.attest_approval(cfg, client, dict(event, issue=client.issue(1)))
+    proof, = core.records(cfg, client.comments(1), 1)
+    assert proof['event'] == latest['id']
+
+
+def test_exact_latest_approval_does_not_widen_candidate_times(tmp_path):
+    cfg, hub, event = approval(tmp_path, latest='2026-01-02T10:00:01Z')
+    latest = hub.event(1, 'approved')
+    client = hub.client('workflow')
+    core.attest_approval(cfg, client, event)
+    proof, = core.records(cfg, client.comments(1), 1)
+    assert proof['event'] == latest['id']
+
+
+@pytest.mark.parametrize('action,label', [('edited', 'status:approved'), ('labeled', 'status:draft')])
+def test_only_approval_label_webhook_can_use_early_snapshot(tmp_path, action, label):
+    cfg, hub, event = approval(tmp_path, '2026-01-02T09:59:59Z')
+    event.update(action=action, label={'name': label})
+    client = hub.client('workflow')
+    with pytest.raises(core.Unavailable, match='current approval preserved'):
+        core._attest_approval(cfg, client, event)
+    assert not core.records(cfg, client.comments(1), 1)
 
 
 @pytest.mark.parametrize('snapshot,latest,seconds', [

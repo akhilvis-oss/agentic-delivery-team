@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -93,6 +94,50 @@ def test_test_failure_counts_and_names_are_bounded_without_paths_or_logs(tmp_pat
     assert "test_case_0" in comment["body"] and "test_case_4" in comment["body"]
     assert "test_case_5" not in comment["body"] and "/private" not in comment["body"]
     assert "PRIVATE LOG" not in comment["body"] and "test_secret" not in comment["body"]
+
+
+def test_unrelated_failure_stops_and_posts_only_bare_test_names(tmp_path, monkeypatch):
+    cfg, hub, runner = configured_service(tmp_path, monkeypatch)
+    settings = runner.read(cfg["runner_config"])
+    settings["verification"]["commands"] = [[sys.executable, "-m", "pytest"]]
+    core.save(cfg["runner_config"], settings)
+    names = ["tests/x.py::test_first", "test_first[True]",
+             "tests/x.py::Suite::test_second[private::test_hidden]", "test_third[True]"]
+
+    def execute(config, state, path, job, role):
+        assert role == "worker"
+        result = fixtures.result("blocked")
+        result.update(blocked_check="story_tests", blocked_cause="unrelated_failure",
+                      failed_tests={"count": len(names), "names": names})
+        return result
+
+    monkeypatch.setattr(runner, "execute", execute)
+    service.poll(cfg, hub.client(), clock=lambda: 100)
+    job, = service.jobs(cfg)
+    assert job["status"] == "needs_owner" and not job.get("verification_runs")
+    notice, = [c["body"] for c in hub.comments_by_issue[1] if "Failing tests:" in c["body"]]
+    assert "worker_story_tests_unrelated_failure" in notice
+    assert "Failing tests: 4. First failures: test_first, test_second, test_third." in notice
+    assert "tests/x.py" not in notice and "test_hidden" not in notice and "[True]" not in notice
+
+
+def test_failure_names_still_require_valid_bounded_functions():
+    names = [None, "test_one - log", "test_bad-name", "test_" + "a" * 101,
+             "test_invalid[unfinished", "test_a[::test_hidden]"]
+    names += [f"tests/x.py::test_{i}[value]" for i in range(6)]
+    assert core.safe_failures({"count": 12, "names": names}) == {
+        "count": 12, "names": ["test_a", "test_0", "test_1", "test_2", "test_3"]}
+
+
+def test_unrelated_failure_on_correction_names_current_tests(tmp_path):
+    job = stopped_job(blocked_check="story_tests", blocked_cause="unrelated_failure",
+                      failed_tests={"count": 1, "names": ["tests/x.py::test_current"]})
+    job["round"] = 2
+    job["verification_runs"] = [{"round": 1, "results": [
+        {"status": "failed", "reported_counts": {"failed": 1},
+         "failed_tests": {"count": 1, "names": ["test_previous"]}}]}]
+    record, = core.job_records(policy(tmp_path), job)
+    assert record["failed_tests"] == {"count": 1, "names": ["test_current"]}
 
 
 def test_runner_test_output_only_exports_function_names(tmp_path):
