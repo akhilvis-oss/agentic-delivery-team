@@ -19,12 +19,12 @@ from runner import integration, pool
 def files(task):
     """Unknown or ambiguous scope is exclusive. Never consult a live checkout."""
     visible, _ = integration.story_without_fences(task)
-    lines = [line.removeprefix("**Files:**") for line in map(str.lstrip, visible.splitlines())
-             if line.startswith("**Files:**")]
-    if len(lines) != 1 or any(c in lines[0] for c in "{}"):
+    lines = [line for line in visible.expandtabs(4).splitlines() if line.lstrip().startswith("**Files:**")]
+    # Four spaces make a Markdown code block, not a declaration.
+    if len(lines) != 1 or lines[0].startswith("    ") or any(c in lines[0] for c in "{}"):
         return ["*"]
     result = []
-    for raw in lines[0].split(","):
+    for raw in lines[0].lstrip().removeprefix("**Files:**").split(","):
         name = raw.strip()
         if name.startswith("`") and name.endswith("`"):
             name = name[1:-1]

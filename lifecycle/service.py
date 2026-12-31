@@ -962,7 +962,6 @@ class StoryQueue:
         self.pr_client = pr_client
         self.changed, self.claims_dir = changed, claims_dir
         self.run_jobs = run_jobs
-        self.oldest_waiter = None
         self.path = Path(cfg["state_dir"]) / "queue-facts.json"
         self.facts = core.read(self.path) if self.path.exists() else {}
         self.prs = {}
@@ -1142,8 +1141,6 @@ class StoryQueue:
                 consider(n, job["id"])
         if builds and not candidates and len(active) >= builds.limit:
             return min(active)
-        if builds and not candidates and self.oldest_waiter and overlap(claim["task"], self.oldest_waiter["task"]):
-            return self.oldest_waiter["issue"]
         return min(candidates, default=None)
 
     def decide(self, claim):
@@ -1642,14 +1639,12 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         queue.stop(path, claim, problem)
                         continue
                     if waiting:
-                        # Reserve just the oldest ordinary waiter's scope as current builds drain.
-                        if builds and ordinary and "story" in waiting and not queue.oldest_waiter:
-                            queue.oldest_waiter = claim
                         claim["waiting"] = waiting
                         core.save(path, claim)
                         continue
                     saved_wait = claim.pop("waiting", None)
-                    if builds and saved_wait:
+                    # A missing tool isn't rechecked until there is a build place.
+                    if builds and saved_wait and "tool" not in saved_wait:
                         core.save(path, claim)
                 if builds and claim["stage"] in {"dispatched", "enqueued"} and core.can_start(issue):
                     if run_jobs and claim["stage"] == "enqueued" and builds.attempts(claim) >= 3:
@@ -2230,6 +2225,11 @@ def main(argv=None):
         with core.lock(Path(cfg["state_dir"]) / "serve.lock") as acquired:
             if not acquired:
                 raise core.Unavailable("Service is already running")
+            if args.action != "serve":
+                from lifecycle.parallel import live_jobs
+
+                if live_jobs(Path(cfg["state_dir"])):
+                    raise core.Unavailable("Builds from a stopped service are still running")
             run_loop(cfg, client, args.action, pr_client=pr_client)
     else:
         run_loop(cfg, client, args.action, pr_client=pr_client)

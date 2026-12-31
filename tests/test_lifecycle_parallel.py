@@ -609,22 +609,36 @@ def test_shared_place_wait_clears_former_overlap(tmp_path, monkeypatch):
         assert not service.queue_waiting(cfg) and core.state(hub.issues[2]) == "approved"
 
 
-@pytest.mark.parametrize("scope", [None, "one, two"])
-def test_oldest_waiter_gets_its_files_before_later_ordinary_approvals(tmp_path, monkeypatch, scope):
+def test_waiting_story_reserves_nothing(tmp_path, monkeypatch):
     cfg, hub, _ = configured_service(tmp_path, monkeypatch)
     cfg["max_parallel_stories"] = 3
     approved(hub, 1, "one")
-    approved(hub, 2, scope)
+    approved(hub, 2)
     approved(hub, 3, "two")
-    approved(hub, 4, "high")
-    priority(hub, 4, "owner")
     service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
-    assert sorted(started(cfg)) == [1, 4]
-    assert service.queue_waiting(cfg)[3] == {"story": 2}
-    close(hub, 1)
-    close(hub, 4)
+    assert sorted(started(cfg)) == [1, 3] and service.queue_waiting(cfg) == {2: {"story": 1}}
+
+
+@pytest.mark.parametrize("action", ["run-once", "enqueue-only"])
+def test_no_separate_dispatch_beside_a_build_left_by_a_stopped_service(tmp_path, monkeypatch, action):
+    cfg, hub, _ = configured_service(tmp_path, monkeypatch)
     service.poll(cfg, hub.client(), run_jobs=False, full_list=True)
-    assert sorted(started(cfg)) == [1, 2, 4]
+    save_config(dict(cfg, max_parallel_stories=2))
+    calls = []
+    monkeypatch.setattr(service, "run_loop", lambda *a, **kw: calls.append(a[2]))
+    args = ["--config", cfg["config_path"], action]
+    lock = next((Path(cfg["state_dir"]) / "jobs").glob("*/runner-state")) / "runner.lock"
+    with core.lock(lock) as held:
+        assert held
+        with pytest.raises(core.Unavailable, match="still running"):
+            service.main(args)
+        assert not calls
+    assert service.main(args) == 0 and calls == [action]
+
+
+@pytest.mark.parametrize("indent,expected", [("", ["a.py"]), ("   ", ["a.py"]), ("    ", ["*"]), ("\t", ["*"])])
+def test_files_line_in_an_indented_code_block_is_not_a_declaration(indent, expected):
+    assert parallel.files("## Example\n\n" + indent + "**Files:** a.py") == expected
 
 
 def test_stop_during_fetch_leaves_dispatch_unpublished(tmp_path, monkeypatch):

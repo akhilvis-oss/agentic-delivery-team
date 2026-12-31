@@ -143,6 +143,20 @@ def test_saved_tool_wait_leaves_no_critical_marker(repositories, monkeypatch):
     assert poll(second, 700)
 
 
+def test_parallel_tool_wait_survives_polls_without_a_place(repositories, monkeypatch):
+    first, second = repositories()
+    first.cfg["max_parallel_stories"] = 2
+    priority(first.hub, 1, "owner")
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "tool_wait", Mock(return_value="agent"))
+        assert poll(first, 100) == []
+        with ExitStack() as held:
+            assert second.worker.acquire(held)
+            assert poll(first, 700) == poll(first, 1300) == []
+    assert service.queue_waiting(first.cfg) == {1: {"tool": "agent"}}
+    assert not first.marker.exists()
+
+
 def test_two_critical_repositories_can_each_admit_while_the_other_waits(repositories):
     first, second = repositories()
     priority(first.hub, 1, "owner")

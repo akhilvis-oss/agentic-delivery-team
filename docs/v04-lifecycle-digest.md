@@ -707,8 +707,8 @@ private lifecycle configuration before starting the service. Use an integer
 from 1 to 32. Above 1, the service keeps polling during builds, tests and
 reviews. Each job uses its own worktree, branch, runner state and child process.
 The supervisor's shared and heavy limits still apply to each build.
-While a parallel service is running, `run-once` and `enqueue-only` refuse
-to dispatch against the same state. You can still run `status`.
+While a parallel service or a build it left behind is running, `run-once` and
+`enqueue-only` refuse to dispatch against the same state. You can still run `status`.
 
 Before approval, add one line to each story that can run alongside others.
 
@@ -724,9 +724,9 @@ make the story run alone. The list describes expected changes and does not
 restrict what the builder can edit. An open PR or scheduled retry still
 reserves its files but uses no build place while idle. A conflicting story
 stays approved. Run `status` to see which issue it is waiting for.
-When the oldest otherwise ready ordinary story waits for files, later ordinary
-approvals leave those files free. A story that needs to run alone reserves
-all files. `priority:high` still goes first.
+Waiting reserves nothing: a story that must run alone starts when no other
+story holds files, so a steady flow of other approvals can delay it. Give it a
+`**Files:**` line, or hold the other approvals until it starts.
 
 On SIGINT or SIGTERM the parallel service stops taking work and waits for
 its builds to finish. After a service crash, restart with the same private
@@ -735,6 +735,7 @@ locks. An abandoned running phase still requires reconciliation.
 If a build exits before saving progress, the service gives independent
 approvals a turn and retries up to twice, even across restarts. After three
 empty attempts it blocks that story for the owner to investigate and re-approve.
+New approvals that keep every place busy can delay those retries.
 
 Status and stand-up show what each waiting story depends on, rather than calling
 it stale. Status may lag one poll. Unchanged waiting adds no dependency requests;
