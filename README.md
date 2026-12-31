@@ -92,7 +92,7 @@ Read these before relying on the kit:
 - **Public repositories need one setting from 2 December 2026.** GitHub will block `pull_request_target` workflows by default. Allow it with an Actions policy that targets only the gate and lifecycle workflows; both run trusted code from your default branch and never run pull-request code. See the [quickstart](docs/quickstart.md).
 - **Private repositories on GitHub Free can't block merges.** Required checks need a public repository or a paid plan; there the gate warns but can't stop a merge.
 - **Experimental.** Version 0 may change behaviour between releases. The task runner is tested with Codex; other agents need a configuration entry and a test run.
-- **Parallel stories need the opt-in agent pool.** Without it, stories in a project run one after another. Pool budgets rely on usage the agents report, so treat them as advisory; the fixed reservation per phase is the real safeguard.
+- **Parallel stories are opt-in.** The [lifecycle queue](docs/v04-lifecycle-digest.md#approved-story-queue) can build stories with separate file lists together. The optional agent pool has its own limits. Pool budgets rely on usage the agents report, so treat them as advisory. The fixed reservation per phase is the real safeguard.
 - **You remain responsible.** The kit reduces the review burden; it doesn't remove the need for the owner's judgement on what ships.
 
 ## Contributing
