@@ -1083,7 +1083,9 @@ class StoryQueue:
             active.update(builds.live.values())
         stopped_claims = {c["job"] for c in claims
                           if c["stage"] == "finished"
-                          and c.get("error") in {"unexpected_error", "workflow_record_conflict"}}
+                          and (c.get("error") in {"unexpected_error", "workflow_record_conflict"}
+                               # A closed story's queued work holds nothing until it is admitted again.
+                               or builds and by_job.get(c["job"], {}).get("status") == "queued")}
         candidates = set()
 
         def consider(number, job_id):
@@ -1729,7 +1731,8 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     # A late check failure can queue work after the service finished.
                     # Parallel builds always start in their own process, reopened stories too.
                     correcting = pending_check_correction(saved)
-                    if correcting or builds and saved["status"] == "queued" and not saved.get("delivery_retired"):
+                    if correcting or (builds and claim["stage"] == "finished" and saved["status"] == "queued"
+                                      and not saved.get("delivery_retired")):
                         if (claim.get("error") in {None, "admission_changed_requires_reconciliation"}
                                 and admitted_claim(cfg, claim, saved, issue, evidence)
                                 and (correcting or queue.holder(claim) is None)):
