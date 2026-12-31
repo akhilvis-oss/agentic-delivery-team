@@ -2,6 +2,9 @@
 
 All notable changes, newest first. Versions follow semantic versioning; while the major version is 0, any release may change behaviour. See each [release](https://github.com/akhilvis-oss/agentic-delivery-team/releases) for details.
 
+## Unreleased (v0.9.0)
+- **Several repositories from one service (#326)** — [Run a supervisor by hand](docs/v04-lifecycle-digest.md#serving-several-repositories) with a private list, independent workers and a shared build limit.
+
 ## Unreleased (v0.8.0)
 - **Release files across rounds (#248):** release-file detection covers every round of a story, so a continuation can't skip the owner-only merge.
 - **Clearer setup errors (#322):** App creation shows its real cause and recovery steps, and certificate, network and rate-limit failures are reported separately.

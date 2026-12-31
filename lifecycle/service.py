@@ -76,11 +76,15 @@ class _PollPullRequestReads:
         core.sync_job(config_path, job, client, checked_head, pr_client=self)
 
 
-def load_job_config(runner, path, pr_client):
+def load_job_config(runner, path, pr_client, cfg):
     if pr_client is None:
-        return runner.load_config(path)
-    return runner.load_config(path, lifecycle_sync_job=pr_client.sync_job,
-                              lifecycle_sync_check=pr_client.check)
+        config = runner.load_config(path)
+    else:
+        config = runner.load_config(path, lifecycle_sync_job=pr_client.sync_job,
+                                    lifecycle_sync_check=pr_client.check)
+    if worker := cfg.get("_supervisor"):
+        worker.check_job(cfg, config)
+    return config
 
 
 @contextlib.contextmanager
@@ -526,7 +530,7 @@ def source_work(cfg, job_id, *, pr_client=None):
     if not core.ID.fullmatch(job_id):
         raise core.IntegrityError("Invalid source job")
     root = Path(cfg["state_dir"]) / "jobs" / job_id
-    config = load_job_config(runner_module(), root / "config.json", pr_client)
+    config = load_job_config(runner_module(), root / "config.json", pr_client, cfg)
     job = core.read(root / "runner-state" / "tasks" / (job_id + ".json"))
     assignment = runner_module().verify_assignment(config, job)
     if (job["id"] != job_id or assignment["kind"] != "work"
@@ -1306,7 +1310,7 @@ def cancel_waiting_claim(cfg, client, claim, *, fresh=None, history=None, pr_cli
             job.pop(field, None)
         core.save(path, job)
     else:
-        config = load_job_config(tool, claim["config"], pr_client)
+        config = load_job_config(tool, claim["config"], pr_client, cfg)
         tool.verify_assignment(config, job)
         if not tool.service_claim_owns(cfg, config, job):
             raise core.IntegrityError("Waiting claim/job binding changed")
@@ -1561,8 +1565,9 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
             if claim["issue"] in failed | skipped:
                 continue
             observed = {"issue": issue}
-            with story_boundary(cfg, client, issue, failed, skipped, claims, claim=claim,
-                                observed=observed, pr_client=pr_client):
+            with contextlib.ExitStack() as places, story_boundary(
+                    cfg, client, issue, failed, skipped, claims, claim=claim,
+                    observed=observed, pr_client=pr_client):
                 if withdraw_claim(cfg, client, path, claim, issue, pr_client=pr_client):
                     continue
                 core.state(issue)
@@ -1576,6 +1581,12 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         core.save(path, claim)
                         continue
                     claim.pop("waiting", None)
+                # Hold one place through dispatch and run_once, including recovery
+                # and system retries. Each claim in the poll must acquire its own.
+                worker = cfg.get("_supervisor")
+                if (worker and claim["stage"] in {"claimed", "dispatched", "enqueued"}
+                        and core.can_start(issue) and not worker.acquire(places)):
+                    continue
                 # The current all-issues listing already proves closed/final stories
                 # cannot execute. Keep fresh evidence checks for claims that can.
                 finished = not core.can_start(issue)
@@ -1606,10 +1617,14 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                         claim.update(stage="enqueued")
                         claim.pop("error", None)
                         core.save(path, claim)
+                        if worker and not worker.acquire(places):
+                            continue
                     elif (claim["stage"] == "finished" and not saved.get("retry_local_end")
                           and not saved.get("delivery_retired") and (saved.get("stop_saving")
                           or saved["status"] == "ready_for_integration" or saved["status"].startswith("running_"))):
-                        runner.run_once(load_job_config(runner, claim["config"], pr_client), task_id=claim["job"])
+                        completed_config = load_job_config(runner, claim["config"], pr_client, cfg)
+                        if not worker or worker.acquire(places):
+                            runner.run_once(completed_config, task_id=claim["job"])
                 if claim["stage"] == "finished":
                     events = client.events(claim["issue"])
                     canonical, _ = core.canonical_state(cfg, events)
@@ -1620,7 +1635,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     core.save(path, claim)
                     continue
                 if claim["stage"] == "enqueued":
-                    recovery_config = load_job_config(runner, claim["config"], pr_client)
+                    recovery_config = load_job_config(runner, claim["config"], pr_client, cfg)
                     previous = runner.read(job_path)
                     if previous.get("delivery_retired"):
                         claim.update(stage="finished", head=previous.get("head_commit"))
@@ -1772,7 +1787,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     )
                     config_path = job_root / "config.json"
                     core.save(config_path, template)
-                    run_config = load_job_config(runner, config_path, pr_client)
+                    run_config = load_job_config(runner, config_path, pr_client, cfg)
                     binding = dict(
                         issue=claim["issue"], event=claim["event"], primary=claim["primary"]
                     )
@@ -1804,7 +1819,7 @@ def poll(cfg, client, *, run_jobs=True, clock=time.time, upgrade_enabled=False,
                     claim.update(stage="enqueued", config=str(config_path))
                     core.save(path, claim)
                 if run_jobs and claim["stage"] == "enqueued":
-                    run_config = load_job_config(runner, claim["config"], pr_client)
+                    run_config = load_job_config(runner, claim["config"], pr_client, cfg)
                     run_config["_service_retry_clock"] = clock
                     if core.state(fresh) == "pr-open":
                         runner.run_once(run_config, task_id=claim["job"])
@@ -2076,6 +2091,10 @@ def main(argv=None):
         return 0
     if args.action in {"serve", "run-once", "enqueue-only"}:
         core.validate_base_branch(cfg.get("base_branch", "main"))
+    if args.action == "serve" and "_ADT_SUPERVISOR" in os.environ:
+        from lifecycle.supervisor import Worker
+
+        cfg["_supervisor"] = Worker.connect(cfg)
     if args.action in {"serve", "run-once"}:
         validate_build_users(cfg)
     client = core.GitHub(cfg)
@@ -2097,6 +2116,7 @@ def main(argv=None):
 
 def run_loop(cfg, client, action, *, pr_client=None):
     serving = action == "serve"
+    worker = cfg.get("_supervisor")
     root = Path(cfg["state_dir"]) if serving else None
     failure = restart = None
     if serving:
@@ -2106,7 +2126,8 @@ def run_loop(cfg, client, action, *, pr_client=None):
         failure = core.read(failure_path) if failure_path.exists() else None
         restart = core.read(restart_path) if restart_path.exists() else None
     wait = min(cfg["poll_seconds"], 600) if serving else None
-    while True:
+    delay = 0
+    while not worker or not worker.stopped(delay):
         try:
             previous_poll = heartbeat(cfg) if serving else None
             options = {"upgrade_enabled": True, "pending_hook": upgrade.start_pending_timer
@@ -2114,6 +2135,8 @@ def run_loop(cfg, client, action, *, pr_client=None):
             if action == "run-once":
                 options["full_list"] = True
             result = poll(cfg, client, run_jobs=action != "enqueue-only", pr_client=pr_client, **options)
+            if worker and worker.stopped():
+                break
             if result is upgrade.SWITCH:
                 return 0
             if (result is not upgrade.DEFER and action != "enqueue-only"
@@ -2121,6 +2144,8 @@ def run_loop(cfg, client, action, *, pr_client=None):
                 from digest import standup
 
                 digest_cfg = standup.load_config(cfg["digest_config"])
+                if worker:
+                    worker.check_config(cfg, digest_cfg)
                 standup.run_once(
                     digest_cfg, core.GitHub(digest_cfg["lifecycle"], "product")
                 )
@@ -2148,7 +2173,8 @@ def run_loop(cfg, client, action, *, pr_client=None):
             raise
         if action in {"run-once", "enqueue-only"}:
             break
-        time.sleep(delay)
+        if not worker:
+            time.sleep(delay)
     return 0
 
 
