@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 import json
 import os
@@ -33,6 +34,7 @@ class Entry:
     repository: str
     roots: list[Path]
     tokens: set[str]
+    heavy_limit: int = 1
 
     @property
     def binding(self):
@@ -93,6 +95,9 @@ def load(path):
     limit = data.get("max_builds", 2)
     if type(limit) is not int or not 1 <= limit <= 32:
         raise InvalidList("max_builds must be an integer from 1 to 32")
+    heavy_limit = data.get("max_heavy_builds", 1)
+    if type(heavy_limit) is not int or not 1 <= heavy_limit <= limit:
+        raise InvalidList("max_heavy_builds must be an integer from 1 to max_builds")
     if not isinstance(data.get("repos"), list) or not data["repos"]:
         raise InvalidList("Expected a nonempty repos list")
     entries = []
@@ -109,6 +114,7 @@ def load(path):
                 raise InvalidList(f"{name} duplicates the ID or repository of {other.name}")
             if any(overlaps(a, b) for a in entry.roots for b in other.roots):
                 raise InvalidList(f"{name} shares or nests a directory with {other.name}")
+        entry.heavy_limit = heavy_limit
         entries.append(entry)
     return limit, entries
 
@@ -116,9 +122,10 @@ def load(path):
 class Worker:
     """Process-local connection. Only the supervisor holds the pipe's write end."""
 
-    def __init__(self, fd, folder, limit, binding):
+    def __init__(self, fd, folder, limit, binding, heavy_limit=1):
         os.set_inheritable(fd, False)
         self.fd, self.folder, self.limit, self.binding = fd, Path(folder), limit, binding
+        self.heavy_limit = heavy_limit
 
     @classmethod
     def connect(cls, cfg):
@@ -130,12 +137,21 @@ class Worker:
     def stopped(self, timeout=0):
         return bool(select.select([self.fd], [], [], timeout)[0])
 
-    def acquire(self, stack):
-        # The claim's ExitStack releases the place on every continue or exception.
+    def acquire(self, stack, *, heavy=False):
+        # Retain locks in the claim's stack only after admitting the story.
         try:
-            for number in range(self.limit):
-                if stack.enter_context(core.lock(self.folder / f"build-{number}.lock")):
-                    return not self.stopped()
+            with ExitStack() as held:
+                if heavy and not any(
+                    held.enter_context(core.lock(self.folder / f"heavy-build-{number}.lock"))
+                    for number in range(self.heavy_limit)
+                ):
+                    return False
+                for number in range(self.limit):
+                    if held.enter_context(core.lock(self.folder / f"build-{number}.lock")):
+                        if self.stopped():
+                            return False
+                        stack.enter_context(held.pop_all())
+                        return True
         except (OSError, ValueError) as exc:
             raise core.Unavailable("Cannot check build places") from exc
         return False
@@ -153,7 +169,7 @@ class Worker:
 def start(entry, tokens, fd, folder, limit):
     excluded = (tokens - entry.tokens) | {"ADT_VERSIONS_DIR"}
     env = {k: v for k, v in os.environ.items() if k not in excluded}
-    env["_ADT_SUPERVISOR"] = json.dumps([fd, str(folder), limit, entry.binding])
+    env["_ADT_SUPERVISOR"] = json.dumps([fd, str(folder), limit, entry.binding, entry.heavy_limit])
     return subprocess.Popen(
         [sys.executable, "-I", str(Path(service.__file__).resolve()), "--config", str(entry.config), "serve"],
         start_new_session=True, pass_fds=(fd,), env=env, stdin=subprocess.DEVNULL,
