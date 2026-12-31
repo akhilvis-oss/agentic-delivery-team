@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -462,9 +463,81 @@ def stop_child(child):
         child.wait(timeout=10)
 
 
+def _child_file(path, *, tail=False):
+    """Read bounded diagnostic data from regular files in this run only."""
+    limit = 64 * 1024
+    try:
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or (not tail and info.st_size > limit):
+                return b""
+            return os.pread(fd, limit, max(0, info.st_size - limit))
+        finally:
+            os.close(fd)
+    except OSError:
+        return b""
+
+
+def _child_state(root, name):
+    try:
+        data = json.loads(_child_file(root / "state" / name))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _child_stop_category(root):
+    # The service writes this timestamp only at the end of a completed poll.
+    last_poll = _child_state(root, "heartbeat.json").get("last_poll")
+    if type(last_poll) in (int, float) and 0 <= last_poll < float("inf"):
+        return "child_stopped_after_poll"
+    return "child_stopped_startup"
+
+
+def _traceback_reason(log):
+    text = _child_file(log, tail=True).decode("utf-8", errors="replace")
+    _, header, trace = text.rpartition("Traceback (most recent call last):")
+    function = None
+    for line in trace.splitlines():
+        frame = re.fullmatch(r'  File ".*", line \d+, in (.+)', line)
+        if frame:
+            function = frame[1]
+        elif header or function:
+            error = re.match(r"([\w.]+)(?::|$)", line)
+            if error:
+                return error[1].split(".")[-1], function
+    return None, function
+
+
+def _diagnose_child(root, exit_code):
+    """Only local stderr gets the exit code, identifiers and retained log path."""
+    def identifier(value):
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", value):
+            return value
+        return None
+
+    log = root / "candidate.log"
+    record = _child_state(root, "service-error.json")
+    error = identifier(record.get("exception_class"))
+    function = identifier(record.get("function"))
+    if not error or not function:
+        log_error, log_function = _traceback_reason(log)
+        error = error or identifier(log_error)
+        function = function or identifier(log_function)
+
+    print(f"Smoke child stopped: exit_code={exit_code}; exception_class={error or 'unknown'}; "
+          f"function={function or 'unknown'}; log={log}", file=sys.stderr)
+
+
 def description(agent, passed, progress, category):
     # All fields are allowlisted; never interpolate exceptions, agent prose or API text.
-    if category not in set(core.STOP_REASONS) | {"pending", "timeout", "child_stopped", "unavailable",
+    if category not in set(core.STOP_REASONS) | {"pending", "timeout", "unavailable",
+                                          "child_stopped_startup", "child_stopped_after_poll",
                                           "cleanup_failed", "gate_failed", "busy", "stop_unrecorded",
                                           "approval_unrecorded"}:
         category = "unavailable"
@@ -514,6 +587,8 @@ def workspace(cfg):
                     destination = parent / f"{time.time_ns():020d}-{uuid.uuid4().hex}"
                     shutil.move(str(root), destination)
                     print(f"Smoke failure evidence: {destination}", file=sys.stderr)
+                    if "child_exit" in result:
+                        _diagnose_child(destination, result["child_exit"])
                     runs = sorted(p for p in parent.iterdir()
                                   if re.fullmatch(r"[0-9]{20}-[0-9a-f]{32}", p.name)
                                   and p.is_dir() and not p.is_symlink())
@@ -629,8 +704,10 @@ def run(cfg, candidate, *, clock=time.monotonic, sleep=time.sleep, completed=Non
                                 if terminal:
                                     passed = progress == 6
                                     break
-                                if child.poll() is not None:
-                                    category = "child_stopped"
+                                exit_code = child.poll()
+                                if exit_code is not None:
+                                    result["child_exit"] = exit_code
+                                    category = _child_stop_category(root)
                                     break
                                 sleep(min(5, max(0, deadline - clock())))
             except (Exception, KeyboardInterrupt) as error:
