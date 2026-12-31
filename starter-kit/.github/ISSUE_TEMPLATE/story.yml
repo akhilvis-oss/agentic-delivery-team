@@ -17,7 +17,9 @@ body:
     id: context
     attributes:
       label: Context and rationale
-      description: Why this matters now, background from the product docs, and links to related decisions.
+      description: |
+        Why this matters now, background from the product docs, and links to related decisions.
+        For demanding builds under the supervisor, add `**Load:** heavy` on its own line before approval.
     validations:
       required: true
   - type: textarea
