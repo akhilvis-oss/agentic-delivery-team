@@ -702,7 +702,8 @@ def corrected(tmp_path, monkeypatch, request):
 
 
 @pytest.mark.parametrize("corrected", [None, "trunk"], indirect=True)
-def test_queued_correction_builds_in_its_own_process_and_place(tmp_path, corrected, monkeypatch):
+@pytest.mark.parametrize("crowded", [False, True])
+def test_queued_correction_builds_in_its_own_process_and_place(tmp_path, corrected, monkeypatch, crowded):
     cfg, hub, tool, spawned = corrected
     job, = service.jobs(cfg)
     monkeypatch.setattr(service, "heavy_story", lambda task: True)
@@ -712,12 +713,13 @@ def test_queued_correction_builds_in_its_own_process_and_place(tmp_path, correct
         def poll(at):
             again(cfg, hub, at, worker=worker)
 
-        with monkeypatch.context() as patch:
-            patch.setattr(parallel, "live_jobs", lambda *a, **kw: {"one": 11, "two": 12})
-            poll(300)
-        with core.lock(worker.folder / "heavy-build-0.lock") as held:
-            assert held
-            poll(400)
+        if crowded:
+            with monkeypatch.context() as patch:
+                patch.setattr(parallel, "live_jobs", lambda *a, **kw: {"one": 11, "two": 12})
+                poll(300)
+            with core.lock(worker.folder / "heavy-build-0.lock") as held:
+                assert held
+                poll(400)
         assert not spawned and service.jobs(cfg)[0]["status"] == "queued"
         build = parallel.build
 
@@ -784,16 +786,40 @@ def test_queued_correction_can_be_withdrawn_but_a_live_one_ends_itself(corrected
     assert not spawned and core.state(hub.issues[1]) == "draft"
 
 
-def test_reopened_queued_story_builds_in_its_own_process(corrected):
+def test_edited_and_restored_story_stays_suspended(corrected):
     cfg, hub, tool, spawned = corrected
     approved(hub, 2, "two")
     close(hub, 1)
     hub.prs[9]["state"] = "closed"
     again(cfg, hub, 300, run_jobs=False)
-    close(hub, 2)
+    body = hub.issues[2]["body"]
+    hub.issues[2]["body"] += " Changed."
     again(cfg, hub, 400)
-    assert not spawned
-    hub.issues[2].update(state="open", closed_at=None)
-    hub.prs.pop(9)
+    hub.issues[2]["body"] = body
     again(cfg, hub, 500)
-    assert spawned and spawned[0].startswith("issue-2-")
+    assert not spawned and [c["stage"] for c in claims(cfg) if c["issue"] == 2] == ["suspended"]
+
+
+def test_reopened_queued_stories_build_in_their_own_processes_without_a_deadlock(tmp_path, corrected, monkeypatch):
+    cfg, hub, tool, spawned = corrected
+    close(hub, 1)
+    hub.prs[9]["state"] = "closed"
+    for number, at in ((2, 300), (3, 400)):  # Both change the same file.
+        approved(hub, number, "two")
+        again(cfg, hub, at, run_jobs=False)
+        close(hub, number)
+        again(cfg, hub, at + 50)
+    assert started(cfg) == [1, 2, 3] and not spawned
+    for number in (2, 3):
+        hub.issues[number].update(state="open", closed_at=None)
+    with pipe() as (fd, _):
+        worker = supervisor.Worker(fd, tmp_path / "places", 1, "")
+        build = parallel.build
+
+        def in_place(*args):
+            assert len(args) == 5  # Config, job, binding, then its place and the runner lock.
+            build(*args)
+
+        monkeypatch.setattr(parallel, "build", in_place)
+        again(cfg, hub, 500, worker=worker)
+    assert spawned[0].startswith("issue-2-") and not any(s.startswith("issue-3-") for s in spawned)
